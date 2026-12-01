@@ -285,8 +285,16 @@ function pickPlayer(slot) {
       return `<button class="pl ${p.id === cur ? 'on' : ''}" data-id="${p.id}">
         <span class="pnum">${esc(p.number)}</span><b>${esc(p.name)}</b><span class="pos">${(p.positions || []).join('·')}</span>
         <span class="${f.c} fitl">${f.t}</span><span class="rt">${posRating(p, pos).toFixed(1)}</span>
-        <span class="small muted">${where >= 0 ? (p.id === cur ? '현재' : '선발 ' + slots[where].pos) : '벤치'}</span></button>`;
+        <span class="small muted">${where >= 0 ? (p.id === cur ? '현재' : '선발 ' + slots[where].pos) : '벤치'}</span><span class="pinfo" data-info-id="${p.id}">ⓘ 정보</span></button>`;
     }).join('')}</div>`);
+  $$('#sheet .pinfo').forEach(x => x.onclick = e => {
+    e.stopPropagation();
+    const p = R(x.dataset.infoId);
+    openSheet(`<button id="back-list" class="sm">← ${pos} 선수 목록으로</button>${playerCardHTML(p)}
+      <button id="pick-this" class="primary full mt">이 선수를 ${pos}에 배치</button>`);
+    $('#back-list').onclick = () => pickPlayer(slot);
+    $('#pick-this').onclick = () => { const other = setup.lineup.indexOf(p.id); if (other >= 0) setup.lineup[other] = cur; setup.lineup[slot] = p.id; setup = sanitizeSetup(setup, roster); closeSheet(); renderLineup(); changed(); };
+  });
   $$('#sheet .pl').forEach(b => b.onclick = () => {
     const id = b.dataset.id;
     const other = setup.lineup.indexOf(id);
@@ -480,6 +488,7 @@ function bindLive() { $$('.lv').forEach(b => b.onclick = () => send({ t: 'watch'
 // ---------------------------------------------------------------- 경기 화면
 let renderer = null, xTab = 'status';
 function openMatch(m) {
+  keepAwake(true);
   const fresh = !M || M.mid !== m.mid;
   if (fresh) {
     M = { mid: m.mid, side: m.side, info: m.info, label: m.label, fb: new FrameBuffer(300), events: [], detail: m.detail, stats: null, ff: false, subOut: null, hidden: null, replays: [], replay: null, bannerUntil: 0 };
@@ -499,7 +508,12 @@ function openMatch(m) {
   setTimeout(() => renderer.resize(), 50);
   $('#x-controls').style.display = m.side >= 0 ? '' : 'none';
   $('#x-spec').style.display = m.side >= 0 ? 'none' : '';
-  $$('.x-tabs button').forEach(b => b.onclick = () => { xTab = b.dataset.x; $$('.x-tabs button').forEach(x => x.classList.toggle('on', x === b)); renderXPanel(); });
+  $$('.x-tabs button').forEach(b => b.onclick = () => {
+    const ctl = $('#x-controls');
+    if (xTab === b.dataset.x && !ctl.classList.contains('collapsed')) { ctl.classList.add('collapsed'); setTimeout(() => renderer.resize(), 220); return; }
+    if (ctl.classList.contains('collapsed')) { ctl.classList.remove('collapsed'); setTimeout(() => renderer.resize(), 220); }
+    xTab = b.dataset.x; $$('.x-tabs button').forEach(x => x.classList.toggle('on', x === b)); renderXPanel(); tap();
+  });
   renderer.selfId = ME.self || null;
   renderer.weather = m.info.weather || 'clear';
   $('#x-react').innerHTML = REACTS.map(e => `<button data-e="${e}">${e}</button>`).join('') + `<button id="x-snd" class="snd">${soundOn() ? '🔊' : '🔇'}</button>`;
@@ -536,7 +550,7 @@ function selfBanner(e) {
   clearTimeout(selfBanner._t); selfBanner._t = setTimeout(() => el.classList.remove('show'), 3200);
 }
 function onFrame(m) {
-  M.fb.push(m.f); M.ff = m.ff;
+  M.fb.push(m.f); M.ff = m.ff; M.hl = m.hl || null;
   if (m.ev && m.ev.length) {
     for (const e of m.ev) {
       if (M.events.some(x => x.i === e.i)) continue;
@@ -584,6 +598,8 @@ function renderScore() {
     <div class="xs-t ${M.side === 1 ? 'mine' : ''}">${esc(t[1].name)}<span class="swatch" style="background:${t[1].color};border-color:${t[1].color2}"></span></div>
     <div class="xs-c">${esc(M.label)} · ${WEATHER[M.info.weather] && M.info.weather !== 'clear' ? WEATHER[M.info.weather].icon + ' · ' : ''}${periodLabel(f.pd, f.st)} ${f.st === 'play' ? fmtClock(f.c) : ''}${M.htUntil && M.htUntil > Date.now() ? ` · <b class="warn">재개까지 ${Math.ceil((M.htUntil - Date.now()) / 1000)}초</b>` : ''}</div>`;
   $('#x-ff').classList.toggle('show', !!M.ff && f.st === 'play');
+  const hl = $('#x-hl');
+  if (M.hl && f.st === 'play') { if (hl.textContent !== '🎬 ' + M.hl) hl.textContent = '🎬 ' + M.hl; hl.classList.add('show'); } else hl.classList.remove('show');
 }
 function renderTicker() {
   $('#x-ticker').innerHTML = M.events.slice(-4).reverse().map(e => `<div class="ev ev-${e.type} ${e.cancelled ? 'cancelled' : ''}"><span class="min">${e.min}</span>${e.side >= 0 ? `<span class="swatch" style="background:${M.info.teams[e.side].color}"></span>` : ''}${esc(e.text)}</div>`).join('');
@@ -693,6 +709,7 @@ function showHT(until, et) {
   clearInterval(showHT._t); showHT._t = setInterval(tick, 500); tick();
 }
 function showEnd(m) {
+  keepAwake(false);
   const el = $('#x-end');
   const [a, b] = [m.res.hs, m.res.as];
   const me = M.side;
@@ -749,12 +766,62 @@ function drawLoop() {
 }
 
 // ---------------------------------------------------------------- 시트
-function openSheet(html) { $('#sheet-body').innerHTML = html; $('#sheet').classList.add('show'); }
-function closeSheet() { $('#sheet').classList.remove('show'); }
+function openSheet(html) {
+  const sh = $('#sheet'), box = sh.querySelector('.sheet-box');
+  $('#sheet-body').innerHTML = html;
+  clearTimeout(closeSheet._t); sh.classList.remove('closing'); box.style.transition = '';
+  box.style.transform = ''; box.scrollTop = 0;
+  if (!sh.classList.contains('show')) { sh.classList.add('show'); try { history.pushState({ sheet: 1 }, ''); } catch (e) { } }
+  tap();
+}
+function closeSheet(fromPop) {
+  const sh = $('#sheet');
+  if (!sh.classList.contains('show') || sh.classList.contains('closing')) return;
+  const box = sh.querySelector('.sheet-box');
+  box.style.transition = 'transform .2s ease-in'; box.style.transform = 'translateY(100%)';
+  sh.classList.add('closing');
+  closeSheet._t = setTimeout(() => { sh.classList.remove('show', 'closing'); box.style.transition = ''; box.style.transform = ''; }, 190);
+  if (!fromPop) { try { if (history.state && history.state.sheet) history.back(); } catch (e) { } }
+}
+// 시트를 아래로 끌어내려 닫기 (내용이 맨 위로 스크롤된 상태에서)
+function bindSheetDrag() {
+  const box = $('#sheet .sheet-box');
+  let y0 = null, dy = 0, startScroll = 0, dragging = false;
+  box.addEventListener('touchstart', e => { y0 = e.touches[0].clientY; dy = 0; startScroll = box.scrollTop; dragging = false; }, { passive: true });
+  box.addEventListener('touchmove', e => {
+    if (y0 == null) return;
+    dy = e.touches[0].clientY - y0;
+    const onHandle = e.target.closest('.sheet-handle, .sheet-top');
+    if (!dragging && dy > 6 && (startScroll <= 0 && box.scrollTop <= 0 || onHandle)) dragging = true;
+    if (dragging) { e.preventDefault(); box.style.transition = 'none'; box.style.transform = `translateY(${Math.max(0, dy)}px)`; }
+  }, { passive: false });
+  const end = () => {
+    if (dragging) {
+      box.style.transition = 'transform .2s ease-out';
+      if (dy > 90) closeSheet(); else box.style.transform = '';
+    }
+    y0 = null; dragging = false;
+  };
+  box.addEventListener('touchend', end); box.addEventListener('touchcancel', end);
+}
+function tap() { try { navigator.vibrate && navigator.vibrate(6); } catch (e) { } }
+// 경기 중 화면 꺼짐 방지
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) { }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && M) keepAwake(true); });
 
 window.addEventListener('DOMContentLoaded', () => {
   renderJoin();
-  $('#sheet').onclick = e => { if (e.target.id === 'sheet') closeSheet(); };
+  $('#sheet').onclick = e => { if (e.target.id === 'sheet' || e.target.closest('.sheet-x')) closeSheet(); };
+  bindSheetDrag();
+  window.addEventListener('popstate', () => { if ($('#sheet').classList.contains('show')) closeSheet(true); });
+  document.addEventListener('pointerdown', e => { const b = e.target.closest('button'); if (b && !b.disabled) b.classList.add('pressed'); }, { passive: true });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => document.addEventListener(t, () => $$('button.pressed').forEach(b => b.classList.remove('pressed')), { passive: true }));
   window.addEventListener('resize', () => renderer && renderer.resize());
   requestAnimationFrame(drawLoop);
   // 이전에 접속한 적 있으면 자동 재입장

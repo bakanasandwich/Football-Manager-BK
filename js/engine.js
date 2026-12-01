@@ -151,7 +151,7 @@ export class Match {
     this.lastPasser = null;
     this.stopCount = { goals: 0, subs: 0, inj: 0, var: 0, cards: 0 };
     this.dbg = {};
-    this.hist = []; this.replays = {};
+    this.hist = []; this.replays = {}; this.hl = []; this.poss = null;
     this._setDirs();
     this._kickoff(0, true);
     this.weather = WEATHER[cfg.weather] ? cfg.weather : cfg.weather === 'random' ? rollWeather(this.rng) : 'clear';
@@ -281,6 +281,25 @@ export class Match {
   }
   _ev(type, text, side, extra = {}) {
     this.events.push({ i: this.events.length, type, text, side, min: this.minuteLabel(), t: this.totalTime, ...extra });
+    const big = extra.big;
+    const M = {
+      goal: [-14, 5, 10, '⚽ 골 장면'], var: [-2, 3, 8, '📺 VAR'], red: [-8, 3, 8, '🟥 퇴장'], post: [-10, 3, 7, '🥅 골대!'],
+      save: big ? [-10, 3, 6, '🧤 슈퍼 세이브'] : [-8, 2, 4, '🧤 선방'], chance: [-10, 3, 6, '😱 결정적 찬스'], miss: [-8, 2, 4, '😮 아까운 슈팅'],
+      block: [-6, 2, 4, '🛡 몸을 던진 수비'], wrongcall: [-6, 3, 6, '😮 오심 논란'], hidden: [-1, 3, 5, '🃏 명장병'], yellow: [-5, 2, 3, '🟨 경고'],
+      injury: big ? [-4, 2, 3, '🚑 부상'] : null, penkick: [-1, 3, 9, '🎯 승부차기'], pens: [0, 2, 9, '🎯 승부차기'],
+      tackle: [-5, 2, 3, '🛡 나이스 수비'], dribble: [-6, 2, 3, '🔥 돌파'], duel: [-4, 2, 3, '💪 몸싸움'],
+      foul: big ? [-8, 3, 8, '🎯 페널티킥'] : null, kickoff: [0, 3, 5, '▶ 킥오프'], period: [0, 3, 5, '▶ 킥오프'],
+      halftime: [-3, 2, 6, '⏸ 전반 종료'], fulltime: [-3, 3, 6, '🏁 경기 종료'], fk: [-1, 4, 4, '🎯 프리킥'], throw: [-1, 5, 3, '💪 롱 스로인'],
+    }[type];
+    if (M) this.mark(M[0], M[1], M[2], M[3]);
+  }
+  // 하이라이트 구간 표시 (중계 연출용): 지금 기준 a초 전 ~ b초 후
+  mark(a, b, imp, label) {
+    const t0 = Math.max(0, this.totalTime + a), t1 = this.totalTime + b;
+    const last = this.hl[this.hl.length - 1];
+    if (last && t0 <= last.t1 + 1.5 && imp === last.imp) { last.t1 = Math.max(last.t1, t1); return; }
+    this.hl.push({ t0, t1, imp, label });
+    if (this.hl.length > 400) this.hl.splice(0, 100);
   }
   _sched(delay, fn) { this.scheduled.push({ at: this.totalTime + delay, fn }); }
   rate(pl, d) { if (pl) pl.rating = clamp(pl.rating + d, 3, 10); }
@@ -581,6 +600,9 @@ export class Match {
     this.ball.x = clamp(x, 0, L); this.ball.y = clamp(y, 0, W); this.ball.z = 0;
     const taker = this._pickTaker(type, side, this.ball.x, this.ball.y);
     this.restart = { type, side, x: this.ball.x, y: this.ball.y, timer, taker: taker ? taker.key : null };
+    if (type === 'corner') this.mark(0, timer + 6, 4, '🚩 코너킥');
+    if (type === 'fk' && side >= 0) { const tu = this.tc(this.teams[side], this.ball.x, this.ball.y).u; if (tu > 72) this.mark(0, timer + 6, 4, '🎯 세트피스'); }
+    if (type === 'pk') this.mark(0, timer + 6, 9, '🎯 페널티킥');
     for (const t of this.teams) this._applySubs(t.side, false);
     // 부상자 자동 교체
     for (const t of this.teams) for (const k of t.lineup) {
@@ -653,6 +675,7 @@ export class Match {
 
   // ---------- 볼 소유 ----------
   _setOwner(pl, quiet) {
+    if (!this.poss || this.poss.side !== pl.side) this.poss = { side: pl.side, t: this.totalTime, u: this.pu(pl), passes: 0 };
     const b = this.ball;
     const prevSide = b.owner ? this.players[b.owner].side : b.lastTouch;
     b.owner = pl.key; b.flight = null; b.vx = b.vy = 0; b.z = 0; b.lastTouch = pl.side;
@@ -1014,6 +1037,7 @@ export class Match {
       return;
     }
     t.stats.passOk++; passer.st.passOk++;
+    if (this.poss && this.poss.side === r.side) this.poss.passes++;
     this.rate(passer, 0.004);
     r.assistFrom = passer.key; r.assistAt = this.totalTime;
     this._setOwner(r, true);
@@ -1217,6 +1241,9 @@ export class Match {
     if (t.tp.style === 'tiki' && dist < 18) pG += 0.03;
     if (!gk) pG = 0.95;
     const big = dist < 12 && press === 0;
+    { const ps = this.poss;
+      if (ps && ps.side === pl.side && ps.passes >= 4 && ps.u < 45 && this.totalTime - ps.t < 35) this.mark(ps.t - 1 - this.totalTime, 3, 5, ps.u < 20 ? '⚡ 골키퍼부터 시작된 빌드업' : '⚡ 멋진 빌드업');
+      else this.mark(-7, 2, dist < 20 ? 4 : 3, '💥 슈팅'); }
     this._d('shot_d' + Math.min(30, Math.floor(dist / 5) * 5));
     const desc = kind === 'header' ? '헤딩슛' : kind === 'volley' ? '발리슛' : kind === 'fk' || kind === 'fk2' ? '프리킥' : dist > 20 ? '중거리슛' : '슈팅';
     const roll = this.rng();
@@ -1452,6 +1479,7 @@ export class Match {
     const au = this.pu(att), av = this.pv(att);
     if (win) {
       t.stats.tackles++; def.st.tackles++; this.rate(def, 0.025); this.rate(att, -0.02);
+      if (au > 80) this.mark(-5, 1, 3, '🛡 나이스 수비');
       if (au > BOX_U && Math.abs(av - 34) < BOX_HALF && this.rng() < 0.004) { this._wrongPenalty(def, att); return; }
       if (this.rng() < 0.7) this._setOwner(def);
       else this._loose(def.x + (this.rng() - 0.5) * 6, def.y + (this.rng() - 0.5) * 6, (this.rng() - 0.5) * 4, (this.rng() - 0.5) * 4);

@@ -9,6 +9,7 @@ import { playEvent, setSound, soundOn } from './sfx.js';
 import { WEATHER } from './data.js';
 import { createTournament, currentMatches, roundDone, advanceRound, standings, recordResult, qualifiers, allMatches } from './tournament.js';
 import { PitchRenderer, toPos, fmtClock, periodLabel, contrast, Replay } from './render.js';
+import { Director } from './director.js';
 import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, defaultSetup, tacticSummary, gradeBadge, matchupNotes, styleName, formationLabel, edgeText } from './common.js';
 
 const KEY = 'fmbk-gm-v1';
@@ -174,7 +175,7 @@ function canPredict(cid, mid) {
   const m = currentMatches(T).find(x => x.id === mid);
   if (!m || T.results[mid] || m.home === cid || m.away === cid) return false;
   const r = runners[mid];
-  return !r || (!r.done && r.match.period === 1 && r.match.state === 'play' && r.match.clock < 1800);
+  return !r || (!r.done && r.outFrame.pd === 1 && r.outFrame.st === 'play' && r.outFrame.c < 1800);
 }
 function predInfo(cid) {
   const T = S.tournament; if (!T) return null;
@@ -275,16 +276,20 @@ class Runner {
       lineup: this.setups[i].lineup.map((id, k) => ({ pos: t.slots[k].pos, name: pn(id).name, number: pn(id).number, du: t.slots[k].du, v: t.slots[k].v })),
     }));
     this.done = false; this.htUntil = 0; this.endAt = 0;
+    this.dir = new Director(this.match, { halfReal: S.config.halfReal, etReal: S.config.etReal, speedMul: () => speedMul });
+    this.shown = this.match.events.slice(); this.dir.evIdx = this.shown.length;
+    this.outFrame = this.match.frame();
     this.info = this.match.info();
     this.label = def.label;
   }
   summary() {
     const m = this.match;
-    return { id: this.id, label: this.label, home: this.home, away: this.away, names: [m.teams[0].name, m.teams[1].name], colors: [m.teams[0].color, m.teams[1].color], score: [m.teams[0].score, m.teams[1].score], clock: m.clockSec(), state: m.state, pen: m.pens ? m.pens.score : null, done: this.done };
+    const f = this.outFrame;
+    return { id: this.id, label: this.label, home: this.home, away: this.away, names: [m.teams[0].name, m.teams[1].name], colors: [m.teams[0].color, m.teams[1].color], score: f.s, clock: f.c, state: f.st, pen: f.pen ? f.pen.s : null, done: this.done };
   }
   startMsg(cid) {
     const side = this.home === cid ? 0 : this.away === cid ? 1 : -1;
-    return { t: 'match', mid: this.id, side, info: this.info, label: this.label, events: this.match.events.slice(-12), detail: side >= 0 ? this.match.teamDetail(side) : null, frame: this.match.frame(), htUntil: this.htUntil ? Date.now() + (this.htUntil - performance.now()) : 0,
+    return { t: 'match', mid: this.id, side, info: this.info, label: this.label, events: this.shown.slice(-12), detail: side >= 0 ? this.match.teamDetail(side) : null, frame: this.outFrame, htUntil: this.htUntil ? Date.now() + (this.htUntil - performance.now()) : 0,
       intro: this.introUntil > performance.now() ? { until: Date.now() + (this.introUntil - performance.now()), teams: this.intro, weather: this.match.weather } : null };
   }
   recipients() {
@@ -297,7 +302,9 @@ class Runner {
     if (this.done) return;
     const now = performance.now();
     if (now < this.introUntil) { if (now - this.lastFrame > 500) { this.lastFrame = now; this.sendFrame(); } return; }
-    if (m.state === 'halftime' || m.state === 'et_break') {
+    const st = this.htUntil ? m.state : this.dir.advance(dt);
+    this.outFrame = this.dir.frameAt().f;
+    if (st === 'halftime' || st === 'et_break') {
       if (!this.htUntil) {
         if (!this.htScore) this.htScore = [m.teams[0].score, m.teams[1].score];
         this.htUntil = now + S.config.htReal * 1000;
@@ -314,18 +321,9 @@ class Runner {
         }
         m._ev('ht', `📋 하프타임 — ${m.teams[0].name}: ${styleName(m.teams[0].tactic.style)} vs ${m.teams[1].name}: ${styleName(m.teams[1].tactic.style)} · ${m.teams[0].name} 기준 ${edgeText(m.teams[0].edge)}`, -1);
       }
-      if (now >= this.htUntil) { this.htUntil = 0; m.resume(); this.periodStart = now; this.periodClock0 = 0; }
-    } else if (m.state === 'finished') {
+      if (now >= this.htUntil) { this.htUntil = 0; m.resume(); this.dir.resumed(); }
+    } else if (st === 'finished') {
       this.finish();
-    } else {
-      const sp = this.speed(now) * speedMul;
-      this.acc += sp * dt / 0.25;
-      let n = Math.floor(this.acc); this.acc -= n;
-      const per0 = m.period;
-      while (n-- > 0 && m.state !== 'finished' && m.state !== 'halftime' && m.state !== 'et_break') {
-        m.step();
-        if (m.period !== per0) { this.periodStart = now; break; }
-      }
     }
     if (now - this.lastFrame > 200) { this.lastFrame = now; this.sendFrame(); }
     if (now - this.lastDetail > 1000) {
@@ -350,12 +348,12 @@ class Runner {
   }
   sendFrame() {
     const m = this.match;
-    const ev = m.events.slice(this.evSent); this.evSent = m.events.length;
-    const msg = { t: 'f', mid: this.id, f: m.frame(), ev, ff: this.speed(performance.now()) > 15 };
+    const ev = this.dir.takeEvents(); this.shown.push(...ev);
+    const msg = { t: 'f', mid: this.id, f: this.outFrame, ev, ff: this.dir.ff, hl: this.dir.label };
     for (const c of this.recipients()) send(c, msg);
     if (ev.length) { renderLiveList(); }
     for (const k of Object.keys(m.replays)) {
-      if (this.replaySent.has(k)) continue;
+      if (this.replaySent.has(k) || +k >= this.dir.evIdx) continue;
       this.replaySent.add(k);
       const e = m.events[+k];
       const rp = { t: 'replay', mid: this.id, ev: +k, side: e.side, scorer: e.scorer, frames: m.replays[k], cancelled: !!e.cancelled };
@@ -365,7 +363,7 @@ class Runner {
   }
   sendDetail(force) {
     const m = this.match;
-    const stats = m.stats();
+    const stats = this.dir.stats();
     for (const [c, side] of [[this.home, 0], [this.away, 1]]) if (!S.participants[c].ai) send(c, { t: 'd', mid: this.id, detail: m.teamDetail(side), stats });
     for (const [c, mid] of Object.entries(watchers)) if (mid === this.id && c !== this.home && c !== this.away) send(c, { t: 'd', mid: this.id, stats });
   }
@@ -373,6 +371,7 @@ class Runner {
     if (this.done) return;
     this.done = true; this.endAt = performance.now();
     const m = this.match;
+    this.dir.cursor = 1e9; this.outFrame = m.frame();
     this.sendFrame();
     const w = m.winner();
     const res = { hs: m.teams[0].score, as: m.teams[1].score, pens: m.pens ? m.pens.score : null, winner: w === 0 ? this.home : w === 1 ? this.away : null };
@@ -808,25 +807,27 @@ function gmFrame() {
   }
   const names = renderer.names;
   for (const side of [0, 1]) for (const p of m.onPitch(side)) { const k = side + ':' + p.id; if (names[k]) names[k].gk = p.pos === 'GK'; }
-  const f = m.frame();
-  renderer.draw(toPos(f), f.d);
-  const sp = r.speed(performance.now());
+  const f = r.done ? m.frame() : r.outFrame;
+  renderer.draw(r.done ? toPos(f) : r.dir.sample(), f.d, { label: r.dir.label && !r.done ? '🎬 ' + r.dir.label : null });
+  const ffOn = !r.done && r.dir.ff && f.st === 'play';
+  $('#gm-ff').classList.toggle('show', ffOn);
   $('#gm-score').innerHTML = `
     <div class="sb-team" style="--c:${m.teams[0].color};--c2:${contrast(m.teams[0].color)}">${esc(m.teams[0].name)}</div>
-    <div class="sb-score">${m.teams[0].score} : ${m.teams[1].score}${m.pens ? `<small>PK ${m.pens.score[0]}:${m.pens.score[1]}</small>` : ''}</div>
+    <div class="sb-score">${f.s[0]} : ${f.s[1]}${f.pen ? `<small>PK ${f.pen.s[0]}:${f.pen.s[1]}</small>` : ''}</div>
     <div class="sb-team" style="--c:${m.teams[1].color};--c2:${contrast(m.teams[1].color)}">${esc(m.teams[1].name)}</div>
-    <div class="sb-clock">${WEATHER[m.weather] ? WEATHER[m.weather].icon + ' ' : ''}${periodLabel(m.period, m.state)} ${m.state === 'play' ? fmtClock(m.clockSec()) : ''} ${sp > 15 && m.state === 'play' ? '<span class="ff">⏩</span>' : ''}${r.htUntil ? ` · 후반까지 ${Math.max(0, Math.ceil((r.htUntil - performance.now()) / 1000))}초` : ''}</div>`;
-  if (lastEvLen !== m.events.length || lastViewForEv !== viewId) {
-    if (lastViewForEv === viewId && lastEvLen >= 0) for (const e of m.events.slice(lastEvLen)) { speak(e); playEvent(e); }
-    lastEvLen = m.events.length; lastViewForEv = viewId;
-    const evs = m.events.slice(-40).reverse();
+    <div class="sb-clock">${WEATHER[m.weather] ? WEATHER[m.weather].icon + ' ' : ''}${periodLabel(f.pd, f.st)} ${f.st === 'play' ? fmtClock(f.c) : ''} ${ffOn ? '<span class="ff">⏩</span>' : ''}${r.htUntil ? ` · 후반까지 ${Math.max(0, Math.ceil((r.htUntil - performance.now()) / 1000))}초` : ''}</div>`;
+  const SE = r.shown;
+  if (lastEvLen !== SE.length || lastViewForEv !== viewId) {
+    if (lastViewForEv === viewId && lastEvLen >= 0) for (const e of SE.slice(lastEvLen)) { speak(e); playEvent(e); }
+    lastEvLen = SE.length; lastViewForEv = viewId;
+    const evs = SE.slice(-40).reverse();
     $('#gm-feed').innerHTML = evs.map(e => `<div class="ev ev-${e.type} ${e.big ? 'big' : ''} ${e.cancelled ? 'cancelled' : ''}"><span class="min">${e.min}</span>${e.side >= 0 ? `<span class="swatch" style="background:${m.teams[e.side].color}"></span>` : ''}${esc(e.text)}</div>`).join('');
-    const last = m.events[m.events.length - 1];
+    const last = SE[SE.length - 1];
     if (last && last.big && (last.type === 'goal' || last.type === 'red' || last.type === 'var' || last.type === 'hidden' || last.type === 'wrongcall' || last.type === 'fulltime')) {
       const b = $('#gm-banner'); b.innerHTML = last.type === 'goal' ? `⚽ GOAL!<div class="sub">${esc(last.text.replace(/^⚽ 골!!! /, ''))}</div>` : esc(last.text.length > 60 ? last.text.slice(0, 60) + '…' : last.text); b.className = 'banner show ' + last.type; bannerUntil = performance.now() + 3200;
     }
     // 통계
-    const st = m.stats();
+    const st = r.done ? m.stats() : r.dir.stats();
     const row = (l, a, b) => `<div class="strow"><span>${a}</span><label>${l}</label><span>${b}</span><div class="bar"><i style="width:${(Number(a) + Number(b)) ? Number(a) / (Number(a) + Number(b)) * 100 : 50}%;background:${m.teams[0].color}"></i></div></div>`;
     $('#gm-stats').innerHTML = row('점유율 %', st[0].poss, st[1].poss) + row('슈팅', st[0].shots, st[1].shots) + row('유효슈팅', st[0].sot, st[1].sot) + row('패스 성공률 %', Math.round(st[0].passOk / Math.max(1, st[0].passes) * 100), Math.round(st[1].passOk / Math.max(1, st[1].passes) * 100)) + row('코너킥', st[0].corners, st[1].corners) + row('파울', st[0].fouls, st[1].fouls) + row('경고', st[0].yc, st[1].yc) + row('퇴장', st[0].rc, st[1].rc) + row('오프사이드', st[0].offsides, st[1].offsides)
       + `<div class="tac-sum"><div><b>${esc(m.teams[0].name)}</b> ${esc(tacticSummary({ formation: m.teams[0].formation, slots: m.teams[0].slots, tactic: m.teams[0].tactic }))}</div><div><b>${esc(m.teams[1].name)}</b> ${esc(tacticSummary({ formation: m.teams[1].formation, slots: m.teams[1].slots, tactic: m.teams[1].tactic }))}</div><div>상성: ${esc(m.teams[0].name)} 기준 ${edgeText(m.teams[0].edge)}</div></div>`;

@@ -27,7 +27,7 @@ export function toPos(f) {
   f._pos = { f, ps, ball: { x: f.b[0] / 10, y: f.b[1] / 10, z: f.b[2] / 10 }, owner: f.o };
   return f._pos;
 }
-function lerpPos(a, b, k) {
+export function lerpPos(a, b, k) {
   const ps = {};
   for (const key in b.ps) {
     const pa = a.ps[key], pb = b.ps[key];
@@ -134,7 +134,9 @@ export class PitchRenderer {
       }
     }
     // 공 궤적
-    this.trail.push([pos.ball.x, pos.ball.y]); if (this.trail.length > 16) this.trail.shift();
+    { const lt = this.trail[this.trail.length - 1];
+      if (lt && Math.hypot(lt[0] - pos.ball.x, lt[1] - pos.ball.y) > 6) this.trail = [];   // 빨리감기·장면 전환 시 궤적 초기화
+      this.trail.push([pos.ball.x, pos.ball.y]); if (this.trail.length > 16) this.trail.shift(); }
     for (let i = 1; i < this.trail.length; i++) {
       const a = this.tr(this.trail[i - 1][0], this.trail[i - 1][1], dirs), b = this.tr(this.trail[i][0], this.trail[i][1], dirs);
       c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]);

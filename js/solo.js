@@ -1,5 +1,6 @@
 // ===== 1인 모드 : 학생 폰 안에서 AI와 경기 (GM·인터넷 불필요) =====
 import { Match } from './engine.js';
+import { Director } from './director.js';
 import { makeAISetup, aiManage, AI_LEVELS, AI_BONUS } from './ai.js';
 import { TEAM_COLORS } from './data.js';
 import { matchupNotes, tacticSummary, formationLabel, sanitizeSetup } from './common.js';
@@ -20,6 +21,8 @@ export class LocalGame {
     this.match = new Match({ home: mk(me.team || '우리 팀', my, me.color, me.color2), away: mk(AI_NAMES[level - 1], ai, aiCol[0], aiCol[1]), roster, knockout, extraTime: false, weather: 'random' });
     this.match.teams[1].bonus = AI_BONUS[level] || 1; this.match._retac();
     this.edge0 = this.match.teams.map(t => t.edge);
+    this.dir = new Director(this.match, { halfReal, etReal: 40 });
+    this.dir.evIdx = this.match.events.length;
     this.label = `AI 챌린지 Lv.${level} ${AI_LEVELS[level - 1].icon} ${AI_LEVELS[level - 1].name}`;
     this.acc = 0; this.htUntil = 0; this.done = false; this.evSent = 0; this.lastFrame = 0; this.lastDetail = 0; this.lastAI = 0; this.replaySent = new Set();
     const now = performance.now();
@@ -57,7 +60,8 @@ export class LocalGame {
     const m = this.match, now = performance.now();
     const dt = Math.min(0.25, (now - this.last) / 1000); this.last = now;
     if (now < this.introUntil) return;
-    if (m.state === 'halftime') {
+    const st = this.htUntil ? m.state : this.dir.advance(dt);
+    if (st === 'halftime') {
       if (!this.htUntil) {
         if (!this.htScore) this.htScore = [m.teams[0].score, m.teams[1].score];
         this.htUntil = now + this.htReal * 1000;
@@ -65,28 +69,23 @@ export class LocalGame {
         aiManage(m, 1, this.level);
         this.out({ t: 'ht', mid: this.id, until: Date.now() + this.htReal * 1000, ana: { notes: matchupNotes(ti.my, ti.opp), oppSummary: tacticSummary({ formation: ti.oppFormation, slots: m.teams[1].slots, tactic: ti.opp }), stats: m.stats() } });
       }
-      if (now >= this.htUntil) { this.htUntil = 0; m.resume(); this.periodStart = now; }
-    } else if (m.state === 'finished') return this.finish();
-    else {
-      this.acc += this.speed(now) * dt / 0.25;
-      let n = Math.floor(this.acc); this.acc -= n;
-      const p0 = m.period;
-      while (n-- > 0 && (m.state === 'play' || m.state === 'pens')) { m.step(); if (m.period !== p0) { this.periodStart = now; break; } }
-      if (now - this.lastAI > 1000) { this.lastAI = now; aiManage(m, 1, this.level); }
-    }
+      if (now >= this.htUntil) { this.htUntil = 0; m.resume(); this.dir.resumed(); }
+    } else if (st === 'finished') return this.finish();
+    else if (now - this.lastAI > 1000) { this.lastAI = now; aiManage(m, 1, this.level); }
     if (now - this.lastFrame > 120) {
       this.lastFrame = now;
-      const ev = m.events.slice(this.evSent); this.evSent = m.events.length;
-      this.out({ t: 'f', mid: this.id, f: m.frame(), ev, ff: this.speed(now) > 15 });
-      for (const k of Object.keys(m.replays)) if (!this.replaySent.has(k)) { this.replaySent.add(k); const e = m.events[+k]; this.out({ t: 'replay', mid: this.id, ev: +k, side: e.side, scorer: e.scorer, frames: m.replays[k] }); }
+      const ev = this.dir.takeEvents();
+      this.out({ t: 'f', mid: this.id, f: this.dir.frameAt().f, ev, ff: this.dir.ff, hl: this.dir.label });
+      for (const k of Object.keys(m.replays)) if (!this.replaySent.has(k) && +k < this.dir.evIdx) { this.replaySent.add(k); const e = m.events[+k]; this.out({ t: 'replay', mid: this.id, ev: +k, side: e.side, scorer: e.scorer, frames: m.replays[k] }); }
     }
-    if (now - this.lastDetail > 1000) { this.lastDetail = now; this.out({ t: 'd', mid: this.id, detail: m.teamDetail(0), stats: m.stats() }); }
+    if (now - this.lastDetail > 1000) { this.lastDetail = now; this.out({ t: 'd', mid: this.id, detail: m.teamDetail(0), stats: this.dir.stats() }); }
   }
   finish() {
     if (this.done) return;
     this.stop();
     const m = this.match;
-    const ev = m.events.slice(this.evSent);
+    this.dir.cursor = 1e9;
+    const ev = this.dir.takeEvents();
     this.out({ t: 'f', mid: this.id, f: m.frame(), ev, ff: false });
     const ratings = m.ratings().sort((a, b) => b.rt - a.rt);
     const w = m.winner();
