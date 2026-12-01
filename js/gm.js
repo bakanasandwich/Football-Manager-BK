@@ -5,7 +5,7 @@ import { Match, autoLineup } from './engine.js';
 import { HostNet, randomRoom, randomId, decodeCode } from './net.js';
 import { rosterToCSV, parseTable, tableToRoster } from './rosterio.js';
 import { createTournament, currentMatches, roundDone, advanceRound, standings, recordResult, qualifiers, allMatches } from './tournament.js';
-import { PitchRenderer, toPos, fmtClock, periodLabel, contrast } from './render.js';
+import { PitchRenderer, toPos, fmtClock, periodLabel, contrast, Replay } from './render.js';
 import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, defaultSetup, tacticSummary, gradeBadge, matchupNotes, styleName, formationLabel, edgeText } from './common.js';
 
 const KEY = 'fmbk-gm-v1';
@@ -15,6 +15,10 @@ const S = load(KEY, null) || {
   history: [],
 };
 if (!S.config.etReal) S.config.etReal = 45;
+if (!S.config.introSec) S.config.introSec = 8;
+S.pred = S.pred || {}; S.predPts = S.predPts || {};
+const REACTS = ['👏', '🔥', '😱', '😂', '💪', '😭', '⚽', '🙏'];
+const lastReact = {};
 const persist = () => save(KEY, S);
 
 let net = null;
@@ -68,6 +72,7 @@ function onMessage(cid, msg, via, reply) {
         p.name = name; if (msg.team) p.team = String(msg.team).slice(0, 16);
         if (msg.color) { p.color = msg.color; p.color2 = msg.color2 || p.color2; }
       }
+      if (msg.self !== undefined) S.participants[cid].self = msg.self || null;
       if (msg.setup) { S.participants[cid].setup = sanitizeSetup(msg.setup, S.roster); S.participants[cid].submittedAt = msg.submittedAt || Date.now(); }
       persist();
       const w = { t: 'welcome', cid, room: S.room, roster: S.roster, config: S.config };
@@ -113,10 +118,83 @@ function onMessage(cid, msg, via, reply) {
       break;
     }
     case 'ping': break;
+    case 'react': {
+      const r = runners[msg.mid];
+      if (!r || !REACTS.includes(msg.e)) return;
+      const now = Date.now(); if (now - (lastReact[cid] || 0) < 1200) return; lastReact[cid] = now;
+      const side = r.home === cid ? 0 : r.away === cid ? 1 : -1;
+      const out = { t: 'react', mid: r.id, e: msg.e, side, who: p ? p.team : '' };
+      for (const c of r.recipients()) if (c !== cid) send(c, out);
+      if (viewId === r.id && renderer) renderer.float(msg.e, side);
+      break;
+    }
+    case 'predict': {
+      const ok = canPredict(cid, msg.mid);
+      if (!ok) return send(cid, { t: 'ack', what: 'predict', ok: false, msg: '지금은 이 경기를 예측할 수 없어요.' });
+      if (!['H', 'D', 'A'].includes(msg.pick)) return;
+      (S.pred[msg.mid] = S.pred[msg.mid] || {})[cid] = msg.pick; persist();
+      send(cid, { t: 'ack', what: 'predict', ok: true, msg: '🔮 예측 완료!' }); sendState(cid);
+      break;
+    }
   }
 }
 
 // 학생에게 보내는 대회 상태
+function canPredict(cid, mid) {
+  const T = S.tournament; if (!T) return false;
+  const m = currentMatches(T).find(x => x.id === mid);
+  if (!m || T.results[mid] || m.home === cid || m.away === cid) return false;
+  const r = runners[mid];
+  return !r || (!r.done && r.match.period === 1 && r.match.state === 'play' && r.match.clock < 1800);
+}
+function predInfo(cid) {
+  const T = S.tournament; if (!T) return null;
+  const open = currentMatches(T).filter(m => !T.results[m.id] && m.home !== cid && m.away !== cid).map(m => ({ id: m.id, label: m.label, home: m.home, away: m.away, pick: (S.pred[m.id] || {})[cid] || null, open: canPredict(cid, m.id) }));
+  const board = Object.entries(S.predPts).filter(([c]) => S.participants[c] && !S.participants[c].ai).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([c, n]) => ({ cid: c, n }));
+  return { open, board, mine: S.predPts[cid] || 0 };
+}
+function scorePredictions(mid, res) {
+  const pk = res.hs > res.as ? 'H' : res.hs < res.as ? 'A' : 'D';
+  for (const [c, v] of Object.entries(S.pred[mid] || {})) if (v === pk) S.predPts[c] = (S.predPts[c] || 0) + 1;
+}
+
+// 시상: 대회 전체 기록에서 계산
+function computeAwards() {
+  const H = S.history.filter(h => h.players && !h.friendly);
+  if (!H.length) return [];
+  const nm = id => (S.roster.find(p => p.id === id) || { name: id }).name;
+  const P = {};
+  const pp = id => (P[id] = P[id] || { g: 0, a: 0, rt: 0, n: 0, starts: 0 });
+  const M = {};
+  const mm = c => (M[c] = M[c] || { pts: 0, gf: 0, ga: 0, n: 0, upset: 0, comeback: 0, wins: 0 });
+  for (const h of H) {
+    for (const r of h.players) { const x = pp(r.id); x.g += r.g || 0; x.a += r.a || 0; x.rt += r.rt; x.n++; }
+    for (const ids of h.starters || []) for (const id of ids) if (id) pp(id).starts++;
+    const sides = [h.home, h.away];
+    sides.forEach((c, i) => {
+      const x = mm(c), gf = i ? h.as : h.hs, ga = i ? h.hs : h.as;
+      x.gf += gf; x.ga += ga; x.n++;
+      const won = h.winner === c;
+      if (won) { x.wins++; if ((h.edge0 || [])[i] < 0) x.upset++; if ((h.comeback || null) === c) x.comeback++; }
+    });
+  }
+  const best = (obj, f, filt = () => true) => Object.entries(obj).filter(([k, v]) => filt(v, k)).sort((a, b) => f(b[1]) - f(a[1]))[0];
+  const out = [];
+  const human = c => S.participants[c] && !S.participants[c].ai;
+  const tName = c => S.participants[c] ? `${S.participants[c].team} (${S.participants[c].name})` : '?';
+  const T = S.tournament;
+  if (T && T.champion) out.push({ icon: '🏆', title: '우승 감독', who: tName(T.champion), detail: '대회 최종 우승!' });
+  let x = best(P, v => v.g * 10 + v.a); if (x && x[1].g) out.push({ icon: '⚽', title: '득점왕 (선수)', who: nm(x[0]), detail: `대회 통산 ${x[1].g}골 (모든 팀 합산)` });
+  x = best(P, v => v.a * 10 + v.g); if (x && x[1].a) out.push({ icon: '🅰️', title: '도움왕 (선수)', who: nm(x[0]), detail: `대회 통산 ${x[1].a}도움` });
+  x = best(P, v => v.rt / v.n, v => v.n >= 3); if (x) out.push({ icon: '⭐', title: '최고 평점 선수', who: nm(x[0]), detail: `평균 평점 ${(x[1].rt / x[1].n).toFixed(2)} (양 팀 합산 ${x[1].n}회 출전)` });
+  x = best(P, v => v.starts); if (x) out.push({ icon: '👕', title: '감독들의 픽 (최다 선발)', who: nm(x[0]), detail: `${x[1].starts}번 선발 출전` });
+  x = best(M, v => v.upset * 3 + v.comeback * 2, (v, c) => v.upset + v.comeback > 0); if (x) out.push({ icon: '🧠', title: '명장상', who: tName(x[0]), detail: `불리한 상성 뒤집기 ${x[1].upset}회 · 역전승 ${x[1].comeback}회` });
+  x = best(M, v => v.gf / v.n); if (x) out.push({ icon: '🔥', title: '화력왕 (팀)', who: tName(x[0]), detail: `경기당 ${(x[1].gf / x[1].n).toFixed(1)}골` });
+  x = best(M, v => -v.ga / v.n, v => v.n >= 2); if (x) out.push({ icon: '🧱', title: '짠물 수비 (팀)', who: tName(x[0]), detail: `경기당 ${(x[1].ga / x[1].n).toFixed(1)}실점` });
+  x = Object.entries(S.predPts).filter(([c]) => human(c)).sort((a, b) => b[1] - a[1])[0]; if (x && x[1] > 0) out.push({ icon: '🔮', title: '예측왕', who: tName(x[0]), detail: `승부 예측 ${x[1]}회 적중` });
+  return out;
+}
+
 function stateFor(cid) {
   const T = S.tournament;
   const teams = Object.fromEntries(S.order.map(c => { const p = S.participants[c]; return [c, { name: p.name, team: p.team, color: p.color, color2: p.color2, ai: !!p.ai }]; }));
@@ -133,7 +211,8 @@ function stateFor(cid) {
   }
   const live = Object.values(runners).filter(r => !r.done).map(r => r.summary());
   return {
-    t: 'state', teams, my, live,
+    t: 'state', teams, my, live, pred: predInfo(cid),
+    awards: S.tournament && S.tournament.phase === 'done' ? computeAwards() : null,
     tournament: T ? {
       phase: T.phase, round: T.round, champion: T.champion,
       groups: T.groups.map(g => ({ name: g.name, table: standings(T, g.name) })),
@@ -158,7 +237,14 @@ class Runner {
     if (similar(H.color, A.color)) c2 = A.color2 && !similar(A.color2, H.color) ? A.color2 : (similar(H.color, '#ffffff') ? '#212121' : '#ffffff');
     const mk = (p, s, color) => ({ name: p.team || p.name, color, color2: color === p.color ? p.color2 : (p.color || '#000'), formation: s.formation, slots: s.slots, tactic: s.tactic, lineup: s.lineup, bench: s.bench, captain: s.captain, pk: s.pk, fk: s.fk, corner: s.corner });
     this.match = new Match({ home: mk(H, hs, H.color), away: mk(A, as, c2), roster: S.roster, knockout: def.stage !== 'group', extraTime: S.config.extraTime });
-    this.acc = 0; this.periodStart = performance.now(); this.lastFrame = 0; this.lastDetail = 0; this.evSent = 0;
+    this.introUntil = performance.now() + (opts.noIntro ? 0 : S.config.introSec * 1000);
+    this.acc = 0; this.periodStart = this.introUntil; this.lastFrame = 0; this.lastDetail = 0; this.evSent = 0;
+    this.edge0 = this.match.teams.map(t => t.edge); this.replaySent = new Set();
+    const pn = id => S.roster.find(p => p.id === id) || { name: '?', number: '' };
+    this.intro = this.match.teams.map((t, i) => ({
+      name: t.name, color: t.color, color2: t.color2, manager: (i ? A : H).name, formation: formationLabel(this.setups[i]),
+      lineup: this.setups[i].lineup.map((id, k) => ({ pos: t.slots[k].pos, name: pn(id).name, number: pn(id).number, du: t.slots[k].du, v: t.slots[k].v })),
+    }));
     this.done = false; this.htUntil = 0; this.endAt = 0;
     this.info = this.match.info();
     this.label = def.label;
@@ -169,7 +255,8 @@ class Runner {
   }
   startMsg(cid) {
     const side = this.home === cid ? 0 : this.away === cid ? 1 : -1;
-    return { t: 'match', mid: this.id, side, info: this.info, label: this.label, events: this.match.events.slice(-12), detail: side >= 0 ? this.match.teamDetail(side) : null, frame: this.match.frame(), htUntil: this.htUntil ? Date.now() + (this.htUntil - performance.now()) : 0 };
+    return { t: 'match', mid: this.id, side, info: this.info, label: this.label, events: this.match.events.slice(-12), detail: side >= 0 ? this.match.teamDetail(side) : null, frame: this.match.frame(), htUntil: this.htUntil ? Date.now() + (this.htUntil - performance.now()) : 0,
+      intro: this.introUntil > performance.now() ? { until: Date.now() + (this.introUntil - performance.now()), teams: this.intro } : null };
   }
   recipients() {
     const r = [this.home, this.away].filter(c => !S.participants[c].ai);
@@ -180,6 +267,7 @@ class Runner {
     const m = this.match;
     if (this.done) return;
     const now = performance.now();
+    if (now < this.introUntil) { if (now - this.lastFrame > 500) { this.lastFrame = now; this.sendFrame(); } return; }
     if (m.state === 'halftime' || m.state === 'et_break') {
       if (!this.htUntil) {
         this.htUntil = now + S.config.htReal * 1000;
@@ -233,6 +321,14 @@ class Runner {
     const msg = { t: 'f', mid: this.id, f: m.frame(), ev, ff: this.speed(performance.now()) > 15 };
     for (const c of this.recipients()) send(c, msg);
     if (ev.length) { renderLiveList(); }
+    for (const k of Object.keys(m.replays)) {
+      if (this.replaySent.has(k)) continue;
+      this.replaySent.add(k);
+      const e = m.events[+k];
+      const rp = { t: 'replay', mid: this.id, ev: +k, side: e.side, scorer: e.scorer, frames: m.replays[k], cancelled: !!e.cancelled };
+      for (const c of this.recipients()) send(c, rp);
+      if (viewId === this.id) gmReplayQueue.push(rp);
+    }
   }
   sendDetail(force) {
     const m = this.match;
@@ -250,7 +346,13 @@ class Runner {
     if (S.tournament) recordResult(S.tournament, this.id, res);
     const ratings = m.ratings().sort((a, b) => b.rt - a.rt);
     const mom = ratings[0];
-    S.history.push({ id: this.id, label: this.label, home: this.home, away: this.away, hs: res.hs, as: res.as, pens: res.pens, homeSetup: this.setups[0], awaySetup: this.setups[1], mom: mom ? { name: mom.name, side: mom.side, rt: mom.rt } : null, scorers: m.events.filter(e => e.type === 'goal' && !e.cancelled).map(e => ({ side: e.side, min: e.min, text: e.text })) });
+    // 역전승 여부
+    let sc = [0, 0], behind = [false, false];
+    for (const e of m.events) if (e.type === 'goal' && !e.cancelled) { sc[e.side]++; if (sc[0] < sc[1]) behind[0] = true; if (sc[1] < sc[0]) behind[1] = true; }
+    const comeback = w === 0 && behind[0] ? this.home : w === 1 && behind[1] ? this.away : null;
+    scorePredictions(this.id, res);
+    S.history.push({ id: this.id, label: this.label, home: this.home, away: this.away, hs: res.hs, as: res.as, pens: res.pens, winner: res.winner, comeback, edge0: this.edge0, friendly: !!this.friendly,
+      players: ratings.map(r => ({ id: r.id, side: r.side, g: r.g, a: r.a, rt: r.rt })), starters: this.setups.map(s => s.lineup), homeSetup: this.setups[0], awaySetup: this.setups[1], mom: mom ? { name: mom.name, side: mom.side, rt: mom.rt } : null, scorers: m.events.filter(e => e.type === 'goal' && !e.cancelled).map(e => ({ side: e.side, min: e.min, text: e.text })) });
     persist();
     const end = { t: 'end', mid: this.id, res, stats: m.stats(), ratings, mom, names: [m.teams[0].name, m.teams[1].name], events: m.events.filter(e => e.big) };
     for (const c of this.recipients()) send(c, end);
@@ -284,6 +386,7 @@ function startRound() {
 function startFriendly(h, a) {
   const id = 'F' + Date.now().toString(36);
   runners[id] = new Runner({ id, home: h, away: a, stage: 'group', label: '친선 경기' });
+  runners[id].friendly = true;
   for (const c of runners[id].recipients()) send(c, runners[id].startMsg(c));
   viewId = id; setTab('live'); renderAll();
 }
@@ -494,6 +597,9 @@ function renderTournament() {
     </div></div>
     <div class="matches">${cur.map(m => matchRow(m)).join('')}</div></div>`;
     if (T.phase === 'done') html += `<div class="card champion"><div class="trophy">🏆</div><h2>우승: ${esc(pName(T.champion))}</h2><p>${esc((S.participants[T.champion] || {}).name || '')} 감독</p></div>`;
+    const pb = Object.entries(S.predPts).filter(([c]) => S.participants[c] && !S.participants[c].ai).sort((x, y) => y[1] - x[1]).slice(0, 10);
+    html += `<div class="row gap wrap"><div class="card grow"><div class="row between"><h3>🏅 시상식</h3><button id="t-awards" class="primary">🏆 시상식 진행</button></div><p class="small muted">지금까지 기록으로 득점왕·최고 평점·명장상·예측왕 등을 발표해요. (대회가 끝나면 학생 화면에도 표시)</p></div>
+      <div class="card grow"><h3>🔮 승부 예측 순위</h3>${pb.length ? `<ol class="small">${pb.map(([c, n]) => `<li>${teamTag(c)} <b>${n}</b>회 적중</li>`).join('')}</ol>` : '<p class="small muted">아직 적중 기록이 없어요.</p>'}</div></div>`;
     html += `<div class="groups">${T.groups.map(g => groupTable(T, g)).join('')}</div>`;
     if (T.knockout) html += bracketHTML(T);
   }
@@ -511,6 +617,7 @@ function renderTournament() {
   const ts = $('#t-start'); if (ts) ts.onclick = startRound;
   const tn = $('#t-next'); if (tn) tn.onclick = () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); };
   const tg = $('#t-golive'); if (tg) tg.onclick = () => setTab('live');
+  const ta = $('#t-awards'); if (ta) ta.onclick = showAwards;
 }
 function matchRow(m) {
   const T = S.tournament; const r = T.results[m.id]; const run = runners[m.id];
@@ -533,6 +640,21 @@ function bracketHTML(T) {
     const res = T.results[m.id];
     return `<div class="bm ${m.stage === 'third' ? 'third' : ''}"><div class="${res && res.winner === m.home ? 'win' : ''}">${teamTag(m.home)}<b>${res ? res.hs : ''}</b></div><div class="${res && res.winner === m.away ? 'win' : ''}">${teamTag(m.away)}<b>${res ? res.as : ''}</b></div>${res && res.pens ? `<small>PK ${res.pens[0]}:${res.pens[1]}</small>` : ''}${m.stage === 'third' ? '<small>3·4위전</small>' : ''}</div>`;
   }).join('')}</div>`).join('')}</div></div>`;
+}
+
+function showAwards() {
+  const list = computeAwards();
+  if (!list.length) return toast('아직 기록된 경기가 없어요');
+  let i = -1;
+  const render = () => {
+    const shown = list.slice(0, i + 1);
+    modal(`<div class="awards"><h2 class="center">🏆 Football Manager BK 시상식</h2>
+      <div class="aw-list">${shown.map((a, k) => `<div class="aw ${k === i ? 'new' : ''}"><div class="aw-icon">${a.icon}</div><div><div class="aw-title">${esc(a.title)}</div><div class="aw-who">${esc(a.who)}</div><div class="small muted">${esc(a.detail)}</div></div></div>`).join('')}</div>
+      <div class="center mt">${i < list.length - 1 ? `<button id="aw-next" class="primary big">${i < 0 ? '시상 시작' : '다음 상 발표 ➜'}</button>` : '<p><b>🎉 모두 수고했어요!</b></p>'}</div></div>`, () => {
+      const b = $('#aw-next'); if (b) b.onclick = () => { i++; render(); };
+    });
+  };
+  render();
 }
 
 function drawAnimation() {
@@ -559,6 +681,14 @@ function renderLiveList() {
   $$('#live-list .lm').forEach(d => d.onclick = () => { viewId = d.dataset.id; setupRenderer(true); renderLiveList(); });
 }
 let lastEvLen = -1, lastViewForEv = null, bannerUntil = 0;
+const gmReplayQueue = []; let gmReplay = null;
+function introHTML(teams, secs) {
+  const card = (t) => `<div class="intro-team" style="--c:${t.color};--c2:${contrast(t.color)}">
+    <div class="it-head">${esc(t.name)}<small>${esc(t.manager)} 감독 · ${esc(t.formation)}</small></div>
+    <div class="it-pitch">${t.lineup.map(p => `<span class="it-dot" style="left:${p.pos === 'GK' ? 50 : 6 + p.v / 68 * 88}%;top:${p.pos === 'GK' ? 92 : 82 - p.du / 40 * 70}%"><b>${esc(p.number)}</b><i>${esc(p.name)}</i></span>`).join('')}</div>
+    <ol class="it-list">${t.lineup.map(p => `<li><span>${p.pos}</span>${esc(p.name)}</li>`).join('')}</ol></div>`;
+  return `<div class="intro">${card(teams[0])}<div class="it-vs">VS<div class="it-count">${secs}</div></div>${card(teams[1])}</div>`;
+}
 function setupRenderer(force) {
   const cv = $('#gm-pitch'); if (!cv) return;
   if (!renderer) renderer = new PitchRenderer(cv, { orient: 'landscape', showNames: true });
@@ -579,6 +709,28 @@ function gmFrame() {
   if (!r) { renderer.draw(null); $('#gm-score').innerHTML = ''; return; }
   setupRenderer();
   const m = r.match;
+  // 입장 연출
+  const introEl = $('#gm-intro');
+  const left = r.introUntil - performance.now();
+  if (left > 0) {
+    const secs = Math.ceil(left / 1000);
+    if (introEl._mid !== r.id || introEl._s !== secs) { introEl.innerHTML = introHTML(r.intro, secs); introEl._mid = r.id; introEl._s = secs; }
+    introEl.classList.add('show');
+  } else introEl.classList.remove('show');
+  // 골 리플레이 (배너가 끝난 뒤 재생)
+  if (!gmReplay && gmReplayQueue.length && !bannerUntil) {
+    const q = gmReplayQueue.shift();
+    if (q.mid === viewId) { gmReplay = new Replay(q.frames); gmReplay.side = q.side; }
+  }
+  if (gmReplay) {
+    if (gmReplay.done) gmReplay = null;
+    else {
+      const sm = gmReplay.sample();
+      const trails = Object.fromEntries(Object.entries(sm.trails).filter(([k]) => +k.split(':')[0] === gmReplay.side));
+      renderer.draw(sm.pos, sm.dirs, { trails, label: '⏪ 골 리플레이' });
+      return;
+    }
+  }
   const names = renderer.names;
   for (const side of [0, 1]) for (const p of m.onPitch(side)) { const k = side + ':' + p.id; if (names[k]) names[k].gk = p.pos === 'GK'; }
   const f = m.frame();
@@ -640,7 +792,7 @@ window.addEventListener('DOMContentLoaded', () => {
   setInterval(() => { renderTop(); broadcastLive(); }, 3000);
   setInterval(() => { if ($('#panel-tournament').classList.contains('on')) renderTournament(); if ($('#panel-people').classList.contains('on')) { const a = document.activeElement; if (!a || a.tagName !== 'TEXTAREA') renderParticipants(); } }, 4000);
   // 테스트용 핸들
-  window.__gm = { S, runners, startRound, aiParticipant, persist, renderAll, speed: v => { speedMul = v; }, advance: () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); } };
+  window.__gm = { S, runners, startRound, computeAwards, showAwards, aiParticipant, persist, renderAll, speed: v => { speedMul = v; }, advance: () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); } };
 });
 
 const HELP = `<h2>📖 진행 가이드</h2>

@@ -47,6 +47,8 @@ export class PitchRenderer {
     this.names = opts.names || {};   // 'side:id' -> {name, number}
     this.showNames = opts.showNames ?? true;
     this.highlight = new Set();
+    this.selfId = opts.selfId || null;      // 학생 본인(선수)의 id → 빛나는 표시
+    this.trail = []; this.floaters = [];
     this.margin = 3;
     this.resize();
   }
@@ -106,7 +108,8 @@ export class PitchRenderer {
     c.beginPath(); c.arc(cc[0], cc[1], 9.15 * s, 0, 7); c.stroke();
   }
 
-  draw(pos, dirs) {
+  float(text, side) { this.floaters.push({ text, side, t0: performance.now(), x: 0.15 + Math.random() * 0.7 }); if (this.floaters.length > 30) this.floaters.shift(); }
+  draw(pos, dirs, extra = {}) {
     const c = this.ctx, s = this.s;
     c.setTransform(1, 0, 0, 1, 0, 0);
     if (this.follow && pos) {
@@ -119,8 +122,32 @@ export class PitchRenderer {
       this.oy = this.camY + this.margin * s;
     }
     this.drawPitch(dirs);
-    if (!pos) return;
+    if (!pos) { this._drawFloaters(); return; }
     const R = Math.max(5, s * 1.35);
+    // 리플레이: 선수 이동 궤적
+    if (extra.trails) {
+      for (const [key, pts] of Object.entries(extra.trails)) {
+        if (pts.length < 2) continue;
+        const t = this.teams[+key.split(':')[0]] || {};
+        c.beginPath(); pts.forEach(([x, y], i) => { const q = this.tr(x, y, dirs); i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
+        c.strokeStyle = (t.color || '#fff') + 'aa'; c.lineWidth = Math.max(1.5, s * 0.3); c.stroke();
+      }
+    }
+    // 공 궤적
+    this.trail.push([pos.ball.x, pos.ball.y]); if (this.trail.length > 16) this.trail.shift();
+    for (let i = 1; i < this.trail.length; i++) {
+      const a = this.tr(this.trail[i - 1][0], this.trail[i - 1][1], dirs), b = this.tr(this.trail[i][0], this.trail[i][1], dirs);
+      c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]);
+      c.strokeStyle = `rgba(255,255,255,${i / this.trail.length * 0.5})`; c.lineWidth = Math.max(1, s * 0.25); c.stroke();
+    }
+    // 패스 경로 (점선)
+    const fl = pos.f && pos.f.fl;
+    if (fl) {
+      const a = this.tr(fl[0] / 10, fl[1] / 10, dirs), b = this.tr(fl[2] / 10, fl[3] / 10, dirs);
+      c.save(); c.setLineDash([s * 1.2, s * 0.9]); c.strokeStyle = 'rgba(255,235,59,0.75)'; c.lineWidth = Math.max(1.5, s * 0.28);
+      c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke(); c.restore();
+      c.beginPath(); c.arc(b[0], b[1], s * 0.8, 0, 7); c.strokeStyle = 'rgba(255,235,59,0.6)'; c.stroke();
+    }
     // 선수
     const list = Object.values(pos.ps).sort((a, b) => a.y - b.y);
     for (const p of list) {
@@ -129,6 +156,11 @@ export class PitchRenderer {
       const key = p.side + ':' + p.id;
       const info = this.names[key] || {};
       const isGk = info.gk;
+      if (this.selfId && p.id === this.selfId) {
+        const pulse = 1.6 + 0.25 * Math.sin(performance.now() / 180);
+        c.beginPath(); c.arc(x, y, R * pulse, 0, 7); c.fillStyle = 'rgba(255,215,64,0.35)'; c.fill();
+        c.font = `${Math.round(R * 1.1)}px system-ui`; c.textAlign = 'center'; c.fillText('⭐', x, y - R * 1.7);
+      }
       c.beginPath(); c.arc(x, y + R * 0.25, R, 0, 7); c.fillStyle = 'rgba(0,0,0,0.25)'; c.fill();
       c.beginPath(); c.arc(x, y, R, 0, 7);
       const fill = isGk ? (t.gk || '#222') : t.color || '#e53935';
@@ -156,6 +188,24 @@ export class PitchRenderer {
     const lift = this.orient === 'landscape' ? b.z * s * 0.5 : b.z * s * 0.5;
     c.beginPath(); c.arc(bx, by - lift, br, 0, 7); c.fillStyle = '#fff'; c.fill();
     c.lineWidth = 1; c.strokeStyle = '#111'; c.stroke();
+    if (extra.label) {
+      const fs = Math.round(Math.max(14, this.cv.width * 0.035));
+      c.font = `900 ${fs}px system-ui`; c.textAlign = 'left'; c.textBaseline = 'top';
+      c.fillStyle = 'rgba(0,0,0,0.55)'; c.fillRect(8, 8, c.measureText(extra.label).width + 20, fs + 14);
+      c.fillStyle = '#ff5252'; c.fillText(extra.label, 18, 15);
+    }
+    this._drawFloaters();
+  }
+  _drawFloaters() {
+    const c = this.ctx, now = performance.now();
+    this.floaters = this.floaters.filter(f => now - f.t0 < 2600);
+    for (const f of this.floaters) {
+      const k = (now - f.t0) / 2600;
+      const size = Math.round(Math.max(22, this.cv.width * 0.05) * (1 + 0.3 * Math.sin(k * 3.14)));
+      c.globalAlpha = 1 - k; c.font = `${size}px system-ui`; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(f.text, this.cv.width * f.x, this.cv.height * (0.85 - 0.6 * k));
+      c.globalAlpha = 1;
+    }
   }
 }
 
@@ -175,4 +225,23 @@ export function periodLabel(pd, st) {
   if (st === 'pens') return '승부차기';
   if (st === 'finished') return '경기 종료';
   return ['', '전반', '후반', '연장 전반', '연장 후반'][pd] || '';
+}
+
+// 골 리플레이 재생기 : 엔진이 0.25초 간격으로 저장한 프레임을 슬로모션으로 재생
+export class Replay {
+  constructor(frames, msPerFrame = 190) { this.frames = frames.map(toPos); this.ms = msPerFrame; this.t0 = performance.now(); }
+  get done() { return performance.now() - this.t0 > this.frames.length * this.ms + 600; }
+  sample() {
+    const t = (performance.now() - this.t0) / this.ms;
+    const i = Math.min(this.frames.length - 1, Math.floor(t)), k = Math.min(1, t - i);
+    const a = this.frames[i], b = this.frames[Math.min(this.frames.length - 1, i + 1)];
+    const ps = {};
+    for (const key in b.ps) { const pa = a.ps[key] || b.ps[key], pb = b.ps[key]; ps[key] = { ...pb, x: pa.x + (pb.x - pa.x) * k, y: pa.y + (pb.y - pa.y) * k }; }
+    const ball = { x: a.ball.x + (b.ball.x - a.ball.x) * k, y: a.ball.y + (b.ball.y - a.ball.y) * k, z: a.ball.z + (b.ball.z - a.ball.z) * k };
+    // 궤적: 처음부터 현재까지
+    const trails = {};
+    for (let j = 0; j <= i; j++) for (const key in this.frames[j].ps) (trails[key] = trails[key] || []).push([this.frames[j].ps[key].x, this.frames[j].ps[key].y]);
+    for (const key in ps) (trails[key] = trails[key] || []).push([ps[key].x, ps[key].y]);
+    return { pos: { f: b.f, ps, ball, owner: b.owner }, dirs: b.f.d, trails };
+  }
 }

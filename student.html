@@ -19,6 +19,7 @@
     <label>방 코드<input id="j-room" maxlength="4" autocapitalize="characters" placeholder="예: K7Q2"></label>
     <label>내 이름<input id="j-name" maxlength="12" placeholder="이름"></label>
     <label>팀 이름<input id="j-team" maxlength="14" placeholder="예: 번개 FC"></label>
+    <label>⭐ 나는 누구? (동아리 선수 중 나)<select id="j-self"></select></label>
     <div class="lbl">팀 색상</div>
     <div id="j-colors" class="colors"></div>
     <button id="j-go" class="primary big full">입장하기</button>
@@ -51,7 +52,8 @@
 <!-- 경기 -->
 <section id="match" class="screen">
   <div id="x-score" class="x-score"></div>
-  <div class="x-pitch"><canvas id="x-canvas"></canvas><div id="x-banner" class="banner"></div><div id="x-ff" class="ff-badge">⏩ 빨리감기</div></div>
+  <div class="x-pitch"><canvas id="x-canvas"></canvas><div id="x-banner" class="banner"></div><div id="x-ff" class="ff-badge">⏩ 빨리감기</div><div id="x-rtip" class="replay-tip">탭하면 리플레이 건너뛰기</div><div id="x-self" class="self-banner"></div><div id="x-intro" class="intro-ov"></div></div>
+  <div id="x-react" class="react-bar"></div>
   <div id="x-ticker" class="ticker"></div>
   <div id="x-controls" class="x-controls">
     <div class="x-tabs">

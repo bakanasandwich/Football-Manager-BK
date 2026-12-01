@@ -151,6 +151,7 @@ export class Match {
     this.lastPasser = null;
     this.stopCount = { goals: 0, subs: 0, inj: 0, var: 0, cards: 0 };
     this.dbg = {};
+    this.hist = []; this.replays = {};
     this._setDirs();
     this._kickoff(0, true);
     this._ev('kickoff', `${this.teams[0].name} vs ${this.teams[1].name}, 경기 시작!`, -1);
@@ -424,6 +425,7 @@ export class Match {
       if (due.length) { this.scheduled = this.scheduled.filter(s => s.at > this.totalTime); for (const s of due) s.fn(); }
     }
     if (this.clock >= this.nextFluct) { this.nextFluct += 300; this._fluctuate(); }
+    if (this._replayFor != null && this.totalTime >= this._replayAt) { this.replays[this._replayFor] = this.hist.slice(); this._replayFor = null; }
 
     if (this.mode === 'goal') {
       this.restartTimer -= DT;
@@ -443,6 +445,7 @@ export class Match {
       }
     }
     if (this.ball.owner && this.mode === 'play') this.posTicks[this.players[this.ball.owner].side]++;
+    if (this.mode !== 'goal' || this.restartTimer > 3.5) { this.hist.push(this.frame()); if (this.hist.length > 44) this.hist.shift(); }
     this._drain();
     this._checkPeriodEnd();
   }
@@ -1274,7 +1277,8 @@ export class Match {
     this.mode = 'goal'; this.restartTimer = 5; this.goalKickoffSide = o.side;
     this.ball.owner = null; this.ball.flight = null;
     const score = `${this.teams[0].score} : ${this.teams[1].score}`;
-    this._ev('goal', `⚽ 골!!! ${pl.name}의 ${desc}! ${assist ? `(도움: ${assist.name}) ` : ''}${score}`, t.side, { big: true, scorer: pl.id, assist: assist && assist.id });
+    this._ev('goal', `⚽ 골!!! ${pl.name}의 ${desc}! ${assist ? `(도움: ${assist.name}) ` : ''}${score}`, t.side, { big: true, scorer: pl.id, assist: assist && assist.id, replay: true });
+    this._replayFor = this.events.length - 1; this._replayAt = this.totalTime + 0.75;
     this.shock(pl.side, 7); this.shock(o.side, -9);
     if (this.rng() < 0.05) this._ev('glt', `📡 골라인 판독기: 공이 라인을 완전히 넘었습니다. 골 인정!`, t.side);
     // VAR 검토
@@ -1814,6 +1818,7 @@ export class Match {
       c: this.clockSec(), pd: this.period, s: [this.teams[0].score, this.teams[1].score], st: this.state, m: this.mode,
       b: [Math.round(b.x * 10), Math.round(b.y * 10), Math.round(b.z * 10)],
       o: b.owner ? b.owner : null, p: ps, d: [this.teams[0].dir, this.teams[1].dir],
+      fl: b.flight ? [Math.round(b.flight.x0 * 10), Math.round(b.flight.y0 * 10), Math.round(b.flight.x1 * 10), Math.round(b.flight.y1 * 10)] : null,
       pen: this.pens ? { s: this.pens.score, k: this.pens.kicks } : null,
     };
   }

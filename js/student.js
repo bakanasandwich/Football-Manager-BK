@@ -3,7 +3,7 @@ import { DEFAULT_ROSTER } from './roster.js';
 import { FORMATIONS, TACTIC_OPTIONS, TACTIC_GROUPS, STYLES, STYLE_KEYS, COUNTER_TIPS, TEAM_COLORS, HIDDEN_CARDS, positionFit, fitLabel, POS_LABEL, applyStyle, styleWeak, styleFit, posFromSpot, validSlots, shapeLabel, slotsOf } from './data.js';
 import { posRating, autoLineup } from './engine.js';
 import { ClientNet, randomId, encodeCode } from './net.js';
-import { PitchRenderer, FrameBuffer, fmtClock, periodLabel } from './render.js';
+import { PitchRenderer, FrameBuffer, fmtClock, periodLabel, contrast, Replay } from './render.js';
 import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, tacticSummary, formationLabel, styleName, edgeText } from './common.js';
 
 const KEY = 'fmbk-st-v1';
@@ -27,12 +27,14 @@ function renderJoin() {
   $('#j-room').value = ME.room || '';
   $('#j-name').value = ME.name || '';
   $('#j-team').value = ME.team || '';
+  $('#j-self').innerHTML = `<option value="">선택 안 함</option>` + roster.map(p => `<option value="${p.id}" ${ME.self === p.id ? 'selected' : ''}>${esc(p.number)}. ${esc(p.name)} (${(p.positions || []).join('·')})</option>`).join('');
   $('#j-colors').innerHTML = TEAM_COLORS.map(([c, c2]) => `<button class="cbtn ${ME.color === c ? 'on' : ''}" data-c="${c}" data-c2="${c2}" style="background:${c};border-color:${c2}"></button>`).join('');
   $$('#j-colors .cbtn').forEach(b => b.onclick = () => { ME.color = b.dataset.c; ME.color2 = b.dataset.c2; $$('#j-colors .cbtn').forEach(x => x.classList.toggle('on', x === b)); });
   $('#j-go').onclick = () => {
     ME.room = $('#j-room').value.trim().toUpperCase();
     ME.name = $('#j-name').value.trim();
     ME.team = $('#j-team').value.trim() || (ME.name ? ME.name + ' FC' : '');
+    ME.self = $('#j-self').value || null;
     if (ME.room.length !== 4) return toast('방 코드 4자리를 입력하세요');
     if (!ME.name) return toast('이름을 입력하세요');
     persist(); offline = false; enterMain(); connect();
@@ -52,7 +54,7 @@ function connect() {
   net.connect(hello());
   setInterval(() => { net.watchdog(); if (!net.via) net.lastHello = hello(); }, 4000);
 }
-function hello() { return { t: 'hello', name: ME.name, team: ME.team, color: ME.color, color2: ME.color2, setup: ME.submitted ? setup : null, submittedAt: ME.submitted }; }
+function hello() { return { t: 'hello', name: ME.name, team: ME.team, self: ME.self || null, color: ME.color, color2: ME.color2, setup: ME.submitted ? setup : null, submittedAt: ME.submitted }; }
 function onStatus(s) {
   connected = s.startsWith('connected');
   const via = s.split(':')[1];
@@ -73,13 +75,15 @@ function onMessage(m) {
     case 'roster': roster = m.roster; setup = sanitizeSetup(setup, roster); persist(); renderMainTabs(); toast('선수 명단이 업데이트되었어요'); break;
     case 'state': state = m; liveList = m.live || liveList; renderNext(); if (curTab === 'cup') renderCup(); break;
     case 'live': liveList = m.live; if (curTab === 'cup') renderCup(); if (M && M.side < 0) renderSpec(); break;
-    case 'ack': if (m.what === 'setup') { dirty = false; ME.submitted = Date.now(); persist(); renderSaveBar(); } break;
+    case 'ack': if (m.what === 'predict') { toast(m.msg); break; } if (m.what === 'setup') { dirty = false; ME.submitted = Date.now(); persist(); renderSaveBar(); } break;
     case 'match': openMatch(m); break;
     case 'f': if (M && M.mid === m.mid) onFrame(m); break;
     case 'd': if (M && M.mid === m.mid) { if (m.detail) { M.detail = m.detail; revealCard(); } if (m.stats) M.stats = m.stats; if (xTab !== 'tactic' || !M.detail) renderXPanel(); } break;
     case 'ht': if (M && M.mid === m.mid) { M.ana = m.ana || null; M.htUntil = m.until; showHT(m.until, m.et); } break;
     case 'cmdres': toast(m.msg || (m.ok ? '적용!' : '실패')); if (m.ok && m.kind === 'sub') { M.subOut = null; } renderXPanel(); break;
     case 'end': if (M && M.mid === m.mid) showEnd(m); break;
+    case 'replay': if (M && M.mid === m.mid) M.replays.push(m); break;
+    case 'react': if (M && M.mid === m.mid && renderer) renderer.float(m.e, m.side); break;
   }
 }
 
@@ -92,12 +96,13 @@ function enterMain() {
   $$('.st-nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $('.st-team').onclick = () => {
     openSheet(`<h3>내 정보</h3><label class="col">팀 이름<input id="e-team" maxlength="14" value="${esc(ME.team)}"></label>
+      <label class="col mt">⭐ 나는 누구? (동아리 선수 중 나)<select id="e-self"><option value="">선택 안 함</option>${roster.map(p => `<option value="${p.id}" ${ME.self === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
       <div class="colors mt">${TEAM_COLORS.map(([c, c2]) => `<button class="cbtn ${ME.color === c ? 'on' : ''}" data-c="${c}" data-c2="${c2}" style="background:${c};border-color:${c2}"></button>`).join('')}</div>
       <button id="e-save" class="primary full mt">저장</button><button id="e-out" class="link full mt">처음 화면으로 (방 코드·이름 다시 입력)</button>`);
     let col = [ME.color, ME.color2];
     $$('#sheet .cbtn').forEach(x => x.onclick = () => { col = [x.dataset.c, x.dataset.c2]; $$('#sheet .cbtn').forEach(y => y.classList.toggle('on', y === x)); });
     $('#e-save').onclick = () => {
-      ME.team = $('#e-team').value.trim() || ME.team; [ME.color, ME.color2] = col; persist();
+      ME.team = $('#e-team').value.trim() || ME.team; [ME.color, ME.color2] = col; ME.self = $('#e-self').value || null; persist(); renderLineup();
       send({ t: 'team', team: ME.team, color: ME.color, color2: ME.color2 });
       $('#m-team').textContent = ME.team; $('#m-swatch').style.background = ME.color; closeSheet();
     };
@@ -153,7 +158,7 @@ function renderLineup() {
     const p = R(setup.lineup[i]);
     const f = p ? positionFit(p, s.pos) : 0, fl = fitLabel(f);
     const { left, top } = slotXY(s);
-    return `<button class="chip ${fl.c} ${editMode && s.pos !== 'GK' ? 'drag' : ''}" data-slot="${i}" style="left:${left}%;top:${top}%">
+    return `<button class="chip ${fl.c} ${editMode && s.pos !== 'GK' ? 'drag' : ''} ${p && p.id === ME.self ? 'me' : ''}" data-slot="${i}" style="left:${left}%;top:${top}%">
       <span class="cpos">${s.pos}</span><span class="cname">${p ? esc(p.name) : '비어있음'}</span>${p && p.id === setup.captain ? '<span class="cap">C</span>' : ''}</button>`;
   }).join('');
   const zones = editMode ? `
@@ -338,8 +343,24 @@ function renderCup() {
   const ko = T.knockout ? `<div class="card"><h4>토너먼트</h4>${T.knockout.rounds.map((r, i) => `<div class="kround"><b>${T.knockout.names[i]}</b>${r.map(m => `<div class="kmatch">${tag(m.home)} <b>${m.res ? m.res.hs + ':' + m.res.as : 'vs'}</b> ${tag(m.away)}${m.res && m.res.pens ? ` <small>(PK ${m.res.pens[0]}:${m.res.pens[1]})</small>` : ''}</div>`).join('')}</div>`).join('')}</div>` : '';
   const champ = T.champion ? `<div class="card champion"><div class="trophy">🏆</div><h3>우승 ${tag(T.champion)}</h3></div>` : '';
   const results = T.results.slice().reverse().slice(0, 12).map(m => `<div class="kmatch small">${esc(m.label)} · ${tag(m.home)} <b>${m.res.hs}:${m.res.as}</b> ${tag(m.away)}</div>`).join('');
-  el.innerHTML = `${champ}${liveHTML()}${ko}${groups}<div class="card"><h4>최근 결과</h4>${results || '<p class="muted small">아직 없음</p>'}</div>`;
+  el.innerHTML = `${awardsHTML()}${champ}${predHTML()}${liveHTML()}${ko}${groups}<div class="card"><h4>최근 결과</h4>${results || '<p class="muted small">아직 없음</p>'}</div>`;
+  bindPred();
   bindLive();
+}
+function predHTML() {
+  const P = state && state.pred; if (!P) return '';
+  const T = state.teams || {};
+  const nm = c => esc((T[c] || {}).team || '?');
+  const rows = P.open.map(m => `<div class="pred-row"><div class="small">${esc(m.label)} · ${nm(m.home)} vs ${nm(m.away)} ${m.open ? '' : '<span class="muted">(마감)</span>'}</div>
+    <div class="seg">${[['H', nm(m.home) + ' 승'], ['D', '무승부'], ['A', nm(m.away) + ' 승']].map(([k, l]) => `<button data-pm="${m.id}" data-pk="${k}" class="${m.pick === k ? 'on' : ''}" ${m.open ? '' : 'disabled'}>${l}</button>`).join('')}</div></div>`).join('');
+  const board = P.board.length ? `<div class="small mt">🏅 예측 순위: ${P.board.map((b, i) => `${i + 1}. ${nm(b.cid)} ${b.n}`).join(' · ')}</div>` : '';
+  if (!rows && !board) return '';
+  return `<div class="card"><h4>🔮 승부 예측 <small class="muted">맞히면 +1점 (내 점수 ${P.mine}점) · 전반 30분까지 가능</small></h4>${rows || '<p class="small muted">지금 예측할 경기가 없어요.</p>'}${board}</div>`;
+}
+function bindPred() { $$('[data-pm]').forEach(b => b.onclick = () => send({ t: 'predict', mid: b.dataset.pm, pick: b.dataset.pk })); }
+function awardsHTML() {
+  const A = state && state.awards; if (!A || !A.length) return '';
+  return `<div class="card champion"><h3>🏅 시상식</h3>${A.map(a => `<div class="aw"><div class="aw-icon">${a.icon}</div><div><div class="aw-title">${esc(a.title)}</div><div class="aw-who">${esc(a.who)}</div><div class="small muted">${esc(a.detail)}</div></div></div>`).join('')}</div>`;
 }
 function liveHTML() {
   if (!liveList || !liveList.length) return '';
@@ -353,7 +374,7 @@ let renderer = null, xTab = 'status';
 function openMatch(m) {
   const fresh = !M || M.mid !== m.mid;
   if (fresh) {
-    M = { mid: m.mid, side: m.side, info: m.info, label: m.label, fb: new FrameBuffer(300), events: [], detail: m.detail, stats: null, ff: false, subOut: null, hidden: null };
+    M = { mid: m.mid, side: m.side, info: m.info, label: m.label, fb: new FrameBuffer(300), events: [], detail: m.detail, stats: null, ff: false, subOut: null, hidden: null, replays: [], replay: null, bannerUntil: 0 };
   } else { M.side = m.side; M.detail = m.detail || M.detail; }
   for (const e of (m.events || [])) if (!M.events.some(x => x.i === e.i)) M.events.push(e);
   if (m.frame) M.fb.push(m.frame);
@@ -371,14 +392,46 @@ function openMatch(m) {
   $('#x-controls').style.display = m.side >= 0 ? '' : 'none';
   $('#x-spec').style.display = m.side >= 0 ? 'none' : '';
   $$('.x-tabs button').forEach(b => b.onclick = () => { xTab = b.dataset.x; $$('.x-tabs button').forEach(x => x.classList.toggle('on', x === b)); renderXPanel(); });
+  renderer.selfId = ME.self || null;
+  $('#x-react').innerHTML = REACTS.map(e => `<button data-e="${e}">${e}</button>`).join('');
+  $$('#x-react button').forEach(b => b.onclick = () => { send({ t: 'react', mid: M.mid, e: b.dataset.e }); renderer.float(b.dataset.e, M.side); });
+  $('#x-canvas').onclick = () => { if (M && M.replay) M.replay = null; };
+  if (m.intro && m.intro.until > Date.now()) showIntro(m.intro);
   renderScore(); renderTicker(); renderXPanel(); if (m.side < 0) renderSpec();
+}
+const REACTS = ['👏', '🔥', '😱', '😂', '💪', '😭', '⚽', '🙏'];
+function showIntro(intro) {
+  const el = $('#x-intro');
+  const card = (t) => `<div class="intro-team" style="--c:${t.color};--c2:${contrast(t.color)}">
+    <div class="it-head">${esc(t.name)}<small>${esc(t.manager)} 감독 · ${esc(t.formation)}</small></div>
+    <div class="it-pitch">${t.lineup.map(p => `<span class="it-dot" style="left:${p.pos === 'GK' ? 50 : 6 + p.v / 68 * 88}%;top:${p.pos === 'GK' ? 92 : 82 - p.du / 40 * 70}%"><b>${esc(p.number)}</b><i>${esc(p.name)}</i></span>`).join('')}</div></div>`;
+  const tick = () => {
+    const sec = Math.ceil((intro.until - Date.now()) / 1000);
+    if (sec <= 0 || !M) { el.classList.remove('show'); clearInterval(showIntro._t); return; }
+    el.innerHTML = `<div class="intro">${card(intro.teams[0])}<div class="it-vs">VS<div class="it-count">${sec}</div></div>${card(intro.teams[1])}</div>`;
+  };
+  el.classList.add('show'); tick();
+  clearInterval(showIntro._t); showIntro._t = setInterval(tick, 500);
+}
+function selfBanner(e) {
+  const mineTeam = M.side >= 0 ? e.side === M.side : true;
+  const isGoal = e.scorer === ME.self, isAst = e.assist === ME.self;
+  if (!ME.self || (!isGoal && !isAst)) return;
+  const me = R(ME.self);
+  const el = $('#x-self');
+  el.innerHTML = `<div class="${mineTeam ? '' : 'opp'}">${mineTeam ? (isGoal ? `🌟 ${esc(me.name)} (나) 골!!!<br><small>내가 넣었다!</small>` : `🌟 ${esc(me.name)} (나) 어시스트!`) : `😅 상대 팀의 ${esc(me.name)}(나)가 ${isGoal ? '골을' : '도움을'}…<br><small>적이 된 나…</small>`}</div>`;
+  el.classList.add('show');
+  if (navigator.vibrate && mineTeam) navigator.vibrate([100, 50, 100, 50, 300]);
+  clearTimeout(selfBanner._t); selfBanner._t = setTimeout(() => el.classList.remove('show'), 3200);
 }
 function onFrame(m) {
   M.fb.push(m.f); M.ff = m.ff;
   if (m.ev && m.ev.length) {
     for (const e of m.ev) {
+      if (M.events.some(x => x.i === e.i)) continue;
       M.events.push(e);
-      if (e.big) banner(e);
+      if (e.big) { banner(e); M.bannerUntil = Date.now() + 2600; }
+      if (e.type === 'goal') selfBanner(e);
       if (e.type === 'var' && e.cancel) M.events.forEach(x => { if (x.type === 'goal' && !x.cancelled && x.t < e.t) x.cancelled = true; });
     }
     renderTicker();
@@ -488,6 +541,7 @@ function renderSpec() {
   $('#x-spec').innerHTML = `<div class="row between"><b>👀 관전 중</b><button id="xs-back" class="sm">대회 화면으로</button></div>
     ${others.length ? '<div class="small muted">다른 경기 보기</div>' + others.map(l => `<button class="lv" data-mid="${l.id}">${esc(l.names[0])} <b>${l.score[0]}:${l.score[1]}</b> ${esc(l.names[1])}</button>`).join('') : ''}
     ${M && M.stats ? statsHTML(M.stats) : ''}`;
+  $('#x-spec').insertAdjacentHTML('beforeend', predHTML()); bindPred();
   $('#xs-back').onclick = () => { send({ t: 'watch', mid: null }); M = null; $('#match').classList.remove('on'); $('#main').classList.add('on'); showTab('cup'); };
   bindLive();
 }
@@ -539,6 +593,7 @@ function showEnd(m) {
     ${m.res.pens ? `<div class="center">승부차기 ${m.res.pens[0]} : ${m.res.pens[1]}</div>` : ''}
     ${m.mom ? `<div class="mom">⭐ 경기 MVP: <b>${esc(m.mom.name)}</b> (${esc(m.names[m.mom.side])}) 평점 ${m.mom.rt}</div>` : ''}
     <div class="ev-list">${m.events.filter(e => ['goal', 'red', 'var', 'hidden', 'pens', 'wrongcall'].includes(e.type)).map(e => `<div class="ev ${e.cancelled ? 'cancelled' : ''}"><span class="min">${e.min}</span>${esc(e.text)}</div>`).join('')}</div>
+    ${ME.self ? (() => { const mr = m.ratings.filter(x => x.id === ME.self); return mr.length ? `<div class="mom">🌟 오늘의 '나' (${esc(R(ME.self).name)}): ${mr.map(x => `${esc(m.names[x.side])}에서 평점 <b>${x.rt.toFixed(1)}</b>${x.g ? ' ⚽' + x.g : ''}${x.a ? ' 🅰' + x.a : ''}`).join(' / ')}</div>` : `<div class="mom">🌟 오늘 '나'는 출전하지 못했어요…</div>`; })() : ''}
     <h4>평점</h4><div class="ratings">${mine.map(r => `<div><span>${esc(r.name)}${r.g ? ' ⚽' + r.g : ''}${r.a ? ' 🅰' + r.a : ''}</span><b class="${r.rt >= 7.5 ? 'hi' : r.rt < 6 ? 'lo' : ''}">${r.rt.toFixed(1)}</b></div>`).join('')}</div>
     ${statsHTMLEnd(m)}
     <button id="end-ok" class="primary full mt">확인</button></div>`;
@@ -551,6 +606,17 @@ function statsHTMLEnd(m) { const st = m.stats; return `<div class="stats mini">$
 function drawLoop() {
   requestAnimationFrame(drawLoop);
   if (!M || !renderer || !$('#match').classList.contains('on')) return;
+  if (!M.replay && M.replays.length && Date.now() > M.bannerUntil) { const q = M.replays.shift(); M.replay = new Replay(q.frames); M.replay.side = q.side; }
+  if (M.replay) {
+    if (M.replay.done) { M.replay = null; $('#x-rtip').classList.remove('show'); }
+    else {
+      $('#x-rtip').classList.add('show');
+      const sm = M.replay.sample();
+      const trails = Object.fromEntries(Object.entries(sm.trails).filter(([k]) => +k.split(':')[0] === M.replay.side));
+      renderer.draw(sm.pos, sm.dirs, { trails, label: '⏪ REPLAY' });
+      return;
+    }
+  }
   const pos = M.fb.sample();
   const f = M.fb.latest();
   renderer.draw(pos, f ? f.d : [1, -1]);
