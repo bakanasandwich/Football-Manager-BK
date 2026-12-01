@@ -48,15 +48,19 @@ export function makeAISetup(roster, level = 2, oppSetup = null, rng = Math.rando
     // 선수 궁합이 좋은 유형 (4·5단계는 상대에게 강한 유형 우선)
     const oppStyle = oppSetup && oppSetup.tactic ? oppSetup.tactic.style : null;
     const cands = STYLE_KEYS.filter(k => k !== 'balance');
-    let best = -1;
+    const scored = [];
     for (const f of COMMON) {
       const { lineup } = lineupFor(roster, f);
       for (const k of cands) {
         const edge = level >= 4 && oppStyle ? (STYLES[k].strong.includes(oppStyle) ? 1 : 0) - (STYLES[oppStyle] && STYLES[oppStyle].strong.includes(k) ? 1 : 0) : 0;
-        const v = fitOf(roster, f, lineup, k) + 0.12 * edge + rng() * 0.1;
-        if (v > best) { best = v; style = k; formation = f; }
+        scored.push({ v: fitOf(roster, f, lineup, k) + 0.12 * edge + rng() * 0.1, k, f });
       }
     }
+    scored.sort((a, b) => b.v - a.v);
+    // 3단계: 상위 유형 중 랜덤 (팀마다 다양하게), 4·5단계: 최선
+    const uniq = []; for (const x of scored) if (!uniq.some(u => u.k === x.k)) uniq.push(x);
+    const ch = level === 3 ? uniq[(rng() * Math.min(4, uniq.length)) | 0] : uniq[0];
+    style = ch.k; formation = ch.f;
   }
   tactic = applyStyle(style);
   if (level >= 4) tactic = counterDetails(tactic, oppSetup && oppSetup.tactic);

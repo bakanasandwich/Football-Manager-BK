@@ -1,6 +1,6 @@
 // ===== Football Manager BK : 경기 엔진 =====
 // 순수 로직 (DOM 없음). GM이 모든 경기를 시뮬레이션하고 결과 프레임을 학생에게 전송한다.
-import { FORMATIONS, GRADE_RANGE, GRADE_CAP, positionFit, ATTR_KEYS, DEFAULT_TACTIC, STYLES, styleEdge, validSlots, counterScore, styleFit, HIDDEN_CARDS, HIDDEN_KEYS } from './data.js';
+import { FORMATIONS, GRADE_RANGE, GRADE_CAP, positionFit, ATTR_KEYS, DEFAULT_TACTIC, STYLES, styleEdge, validSlots, counterScore, styleFit, HIDDEN_CARDS, HIDDEN_KEYS, WEATHER, rollWeather } from './data.js';
 
 export const PITCH_L = 105, PITCH_W = 68;
 const L = PITCH_L, W = PITCH_W, DT = 0.25;
@@ -154,7 +154,9 @@ export class Match {
     this.hist = []; this.replays = {};
     this._setDirs();
     this._kickoff(0, true);
+    this.weather = WEATHER[cfg.weather] ? cfg.weather : cfg.weather === 'random' ? rollWeather(this.rng) : 'clear';
     this._ev('kickoff', `${this.teams[0].name} vs ${this.teams[1].name}, 경기 시작!`, -1);
+    if (this.weather !== 'clear') { const W = WEATHER[this.weather]; this._ev('weather', `${W.icon} 오늘의 날씨: ${W.name} — ${W.desc}`, -1); }
   }
 
   // ---------- 초기화 ----------
@@ -267,7 +269,7 @@ export class Match {
     if (name === 'shotStop' && pl.traits.includes('거미손')) s += 0.7;
     return s;
   }
-  maxSpeed(pl) { return (5.4 + 0.38 * this.comp(pl, 'pace')) * (0.75 + 0.25 * Math.min(1, (pl.stamina / pl.stMax) / 0.5)); }
+  maxSpeed(pl) { return (5.4 + 0.38 * this.comp(pl, 'pace')) * (0.75 + 0.25 * Math.min(1, (pl.stamina / pl.stMax) / 0.5)) * (this.weather === 'snow' ? 0.92 : 1); }
 
   // ---------- 이벤트 ----------
   minuteLabel() {
@@ -468,7 +470,7 @@ export class Match {
       const sp = p._spd || 0, ms = this.maxSpeed(p) || 7;
       let d = DT * (0.0042 + 0.0125 * Math.min(1.4, (sp / ms) ** 2));
       d *= 1.36 - 0.07 * p.cur.stamina;
-      d *= tp.drain;
+      d *= tp.drain * (this.weather === 'heat' ? 1.25 : 1);
       const otp = this.teams[1 - p.side].tp;
       if ((otp.style === 'possession' || otp.style === 'tiki') && this.ball.owner && this.players[this.ball.owner].side !== p.side) d *= 1.2;
       if (p.pos === 'GK') d *= 0.35;
@@ -862,6 +864,9 @@ export class Match {
     const d = hyp(r.x - pl.x, r.y - pl.y);
     const sk = kind === 'long' ? this.comp(pl, 'longPass') : this.comp(pl, 'shortPass');
     let p = 0.74 + 0.035 * sk;
+    if (this.weather === 'rain') p -= 0.02;
+    if (this.weather === 'snow') p -= 0.03;
+    if (this.weather === 'wind' && kind === 'long') p -= 0.08;
     p -= kind === 'long' ? 0.0045 * Math.max(0, d - 15) : 0.007 * Math.max(0, d - 10);
     p -= 0.05 * press;
     const md = this._nearestOppDist(r);
@@ -1001,7 +1006,7 @@ export class Match {
     }
     const t = this.teams[r.side];
     const press = this._nearestOppDist(r) < 2.5 ? 1 : 0;
-    const miss = 0.05 - 0.007 * (this.comp(r, 'control') - 4) + 0.06 * press;
+    const miss = 0.05 - 0.007 * (this.comp(r, 'control') - 4) + 0.06 * press + (this.weather === 'rain' ? 0.04 : 0);
     if (this.rng() < miss) {
       this._d('recv_miss');
       this._loose(r.x + t.dir * 2, r.y + (this.rng() - 0.5) * 3, t.dir * 2, (this.rng() - 0.5) * 3);
@@ -1108,7 +1113,7 @@ export class Match {
     const tw = this.wc(t, tgtU, tgtV);
     const sk = kind === 'throw' ? (this.val(pl, 'strength') * 0.5 + this.comp(pl, 'cross') * 0.5) : kind === 'fk' ? this.comp(pl, 'fk') * 0.5 + this.comp(pl, 'cross') * 0.5 : this.comp(pl, 'cross');
     const setp = kind !== 'cross';
-    let good = 0.42 + 0.055 * (sk - 4) + (setp ? 0.05 : 0);
+    let good = 0.42 + 0.055 * (sk - 4) + (setp ? 0.05 : 0) - (this.weather === 'wind' ? 0.08 : 0);
     if (otp.lineBase <= 22) good += otp.lineBase <= 15 ? 0.08 : 0.05;   // 내려선 수비 상대로는 크로스가 통한다
     if (otp.dwf <= 0.56 && kind === 'cross') good += 0.06;
     if (ttp.final === 'early' && otp.lineBase >= 41) good += 0.07;
@@ -1200,6 +1205,8 @@ export class Match {
     if (t.tp.final === 'shoot' && o.tp.lineBase <= 22 && dist > 16) block -= 0.06;
     block = Math.min(block, 0.55);
     let pOn = clamp(0.32 + 0.06 * (sk - 4) - 0.008 * Math.max(0, dist - 8) + 0.12 * (cos - 0.7), 0.1, 0.78);
+    if (this.weather === 'wind' && dist > 18) pOn -= 0.07;
+    if (this.weather === 'rain') pOn -= 0.02;
     if (kind === 'header') pOn -= 0.06;
     if (o.tp.style === 'bus') pOn -= 0.04;
     if (t.tp.final === 'patient') pOn += 0.06;
@@ -1242,7 +1249,7 @@ export class Match {
         this.rate(pl, 0.05);
         const glt = dist < 9 && this.rng() < 0.07;
         if (glt) this._ev('glt', `📡 골라인 판독기 확인... 공이 라인을 완전히 넘지 않았습니다! 노골!`, t.side, { big: true });
-        const catchP = gk ? 0.35 + 0.04 * (this.comp(gk, 'shotStop') - 4) - (dist < 12 ? 0.15 : 0) : 0;
+        const catchP = gk ? 0.35 + 0.04 * (this.comp(gk, 'shotStop') - 4) - (dist < 12 ? 0.15 : 0) - (this.weather === 'rain' ? 0.15 : 0) : 0;
         if (gk && this.rng() < catchP) {
           this._ev('save', `🧤 ${pl.name}의 ${desc}! ${gk.name}가 잡아냅니다.`, t.side);
           gk.x = this.ball.x - t.dir * 0.5; gk.y = this.ball.y; this._setOwner(gk);
@@ -1439,7 +1446,7 @@ export class Match {
     if (this.teams[att.side].tp.final === 'setpiece' && this.pu(att) > 60) pf *= 1.4;
     if (this.pu(att) > BOX_U - 4) pf *= this.teams[def.side].tp.lineBase <= 22 ? 0.1 : 0.17;
     if (def.yellow) pf *= 0.4;
-    this._injuryCheck([att, def], sliding ? 0.0008 : 0.0004);
+    this._injuryCheck([att, def], (sliding ? 0.0008 : 0.0004) * (this.weather === 'rain' ? 1.6 : 1));
     if (this.rng() < pf) { this._foul(def, att, sliding ? 'slide' : 'stand'); return; }
     // 박스 안 시뮬레이션 (오심 유도)
     const au = this.pu(att), av = this.pv(att);
@@ -1799,7 +1806,7 @@ export class Match {
   // 경기 시작 시 1회 전송하는 정보
   info() {
     return {
-      seed: this.seed, knockout: this.knockout,
+      seed: this.seed, knockout: this.knockout, weather: this.weather,
       teams: this.teams.map(t => ({
         name: t.name, color: t.color, color2: t.color2, formation: t.formation,
         players: Object.values(this.players).filter(p => p.side === t.side).map(p => ({ id: p.id, name: p.name, number: p.number, grades: p.grades })),

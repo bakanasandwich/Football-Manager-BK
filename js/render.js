@@ -48,7 +48,7 @@ export class PitchRenderer {
     this.showNames = opts.showNames ?? true;
     this.highlight = new Set();
     this.selfId = opts.selfId || null;      // 학생 본인(선수)의 id → 빛나는 표시
-    this.trail = []; this.floaters = [];
+    this.trail = []; this.floaters = []; this.weather = 'clear';
     this.margin = 3;
     this.resize();
   }
@@ -194,7 +194,29 @@ export class PitchRenderer {
       c.fillStyle = 'rgba(0,0,0,0.55)'; c.fillRect(8, 8, c.measureText(extra.label).width + 20, fs + 14);
       c.fillStyle = '#ff5252'; c.fillText(extra.label, 18, 15);
     }
+    this._weatherFx();
     this._drawFloaters();
+  }
+  _weatherFx() {
+    const w = this.weather; if (!w || w === 'clear') return;
+    const c = this.ctx, W = this.cv.width, H = this.cv.height, t = performance.now() / 1000;
+    const h = i => ((Math.sin(i * 127.1) * 43758.5453) % 1 + 1) % 1;
+    c.save();
+    if (w === 'rain') {
+      c.strokeStyle = 'rgba(180,210,255,0.35)'; c.lineWidth = Math.max(1, W / 700);
+      for (let i = 0; i < 90; i++) { const x = (h(i) * W + t * 60) % W, y = (h(i + 99) * H + t * (500 + h(i + 7) * 300)) % H; c.beginPath(); c.moveTo(x, y); c.lineTo(x - 4, y + 14); c.stroke(); }
+      c.fillStyle = 'rgba(40,60,90,0.12)'; c.fillRect(0, 0, W, H);
+    } else if (w === 'snow') {
+      c.fillStyle = 'rgba(255,255,255,0.8)';
+      for (let i = 0; i < 70; i++) { const x = (h(i) * W + Math.sin(t + i) * 20) % W, y = (h(i + 50) * H + t * (30 + h(i + 3) * 40)) % H; c.beginPath(); c.arc(x, y, 1.5 + h(i + 9) * 2.5, 0, 7); c.fill(); }
+      c.fillStyle = 'rgba(255,255,255,0.08)'; c.fillRect(0, 0, W, H);
+    } else if (w === 'wind') {
+      c.strokeStyle = 'rgba(255,255,255,0.18)'; c.lineWidth = Math.max(1, W / 600);
+      for (let i = 0; i < 18; i++) { const y = h(i) * H, x = (h(i + 30) * W + t * (250 + h(i + 5) * 200)) % (W + 200) - 100; c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + 40, y - 8, x + 90, y); c.stroke(); }
+    } else if (w === 'heat') {
+      c.fillStyle = `rgba(255,120,0,${0.08 + 0.03 * Math.sin(t * 2)})`; c.fillRect(0, 0, W, H);
+    }
+    c.restore();
   }
   _drawFloaters() {
     const c = this.ctx, now = performance.now();

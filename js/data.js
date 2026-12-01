@@ -108,6 +108,20 @@ export const HIDDEN_CARDS = {
 };
 export const HIDDEN_KEYS = Object.keys(HIDDEN_CARDS);
 
+// ===== 날씨 =====
+export const WEATHER = {
+  clear: { icon: '☀️', name: '맑음', desc: '최고의 축구 날씨! 특별한 영향 없음.', w: 45 },
+  rain: { icon: '🌧️', name: '비', desc: '잔디가 미끄러워 볼 트래핑 실수·태클 부상이 늘고, 골키퍼가 공을 잘 놓쳐요.', w: 20 },
+  wind: { icon: '💨', name: '강풍', desc: '긴 패스·크로스·중거리슛이 바람에 흔들려요. 짧은 패스가 유리!', w: 15 },
+  heat: { icon: '🥵', name: '폭염', desc: '체력이 평소보다 훨씬 빨리 닳아요. 교체 타이밍이 중요!', w: 10 },
+  snow: { icon: '❄️', name: '눈', desc: '모두의 발이 느려지고 패스가 조금 부정확해져요.', w: 10 },
+};
+export function rollWeather(rng = Math.random) {
+  let r = rng() * Object.values(WEATHER).reduce((s, x) => s + x.w, 0);
+  for (const [k, v] of Object.entries(WEATHER)) { r -= v.w; if (r <= 0) return k; }
+  return 'clear';
+}
+
 // ===== 포메이션 =====
 // du = 수비라인으로부터의 거리(m, 0~40), v = 0(왼쪽 터치라인) ~ 68(오른쪽). GK는 별도 처리.
 // 구역: GK / DF(du 0~8) / MF(du 8~26) / FW(du 26~40)

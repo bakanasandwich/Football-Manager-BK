@@ -5,6 +5,8 @@ import { Match, autoLineup } from './engine.js';
 import { HostNet, randomRoom, randomId, decodeCode } from './net.js';
 import { rosterToCSV, parseTable, tableToRoster } from './rosterio.js';
 import { makeAISetup, aiManage } from './ai.js';
+import { playEvent, setSound, soundOn } from './sfx.js';
+import { WEATHER } from './data.js';
 import { createTournament, currentMatches, roundDone, advanceRound, standings, recordResult, qualifiers, allMatches } from './tournament.js';
 import { PitchRenderer, toPos, fmtClock, periodLabel, contrast, Replay } from './render.js';
 import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, defaultSetup, tacticSummary, gradeBadge, matchupNotes, styleName, formationLabel, edgeText } from './common.js';
@@ -17,6 +19,7 @@ const S = load(KEY, null) || {
 };
 if (!S.config.etReal) S.config.etReal = 45;
 if (!S.config.introSec) S.config.introSec = 8;
+if (S.config.weather === undefined) S.config.weather = true;
 S.pred = S.pred || {}; S.predPts = S.predPts || {};
 const REACTS = ['👏', '🔥', '😱', '😂', '💪', '😭', '⚽', '🙏'];
 const lastReact = {};
@@ -120,6 +123,7 @@ function onMessage(cid, msg, via, reply) {
       break;
     }
     case 'ping': break;
+    case 'badges': if (p) { p.badges = +msg.n || 0; p.title = String(msg.title || '').slice(0, 20); persist(); } break;
     case 'challenge': {
       const to = msg.to, T = S.participants[to];
       if (!p || !T || to === cid) return;
@@ -259,13 +263,13 @@ class Runner {
     let c2 = A.color;
     if (similar(H.color, A.color)) c2 = A.color2 && !similar(A.color2, H.color) ? A.color2 : (similar(H.color, '#ffffff') ? '#212121' : '#ffffff');
     const mk = (p, s, color) => ({ name: p.team || p.name, color, color2: color === p.color ? p.color2 : (p.color || '#000'), formation: s.formation, slots: s.slots, tactic: s.tactic, lineup: s.lineup, bench: s.bench, captain: s.captain, pk: s.pk, fk: s.fk, corner: s.corner });
-    this.match = new Match({ home: mk(H, hs, H.color), away: mk(A, as, c2), roster: S.roster, knockout: def.stage !== 'group', extraTime: S.config.extraTime });
+    this.match = new Match({ home: mk(H, hs, H.color), away: mk(A, as, c2), roster: S.roster, knockout: def.stage !== 'group', extraTime: S.config.extraTime, weather: S.config.weather ? 'random' : 'clear' });
     this.introUntil = performance.now() + (opts.noIntro ? 0 : S.config.introSec * 1000);
     this.acc = 0; this.periodStart = this.introUntil; this.lastFrame = 0; this.lastDetail = 0; this.evSent = 0;
     this.edge0 = this.match.teams.map(t => t.edge); this.replaySent = new Set();
     const pn = id => S.roster.find(p => p.id === id) || { name: '?', number: '' };
     this.intro = this.match.teams.map((t, i) => ({
-      name: t.name, color: t.color, color2: t.color2, manager: (i ? A : H).name, formation: formationLabel(this.setups[i]),
+      name: t.name, color: t.color, color2: t.color2, manager: (i ? A : H).name + ((i ? A : H).title ? ' · ' + (i ? A : H).title : ''), formation: formationLabel(this.setups[i]),
       lineup: this.setups[i].lineup.map((id, k) => ({ pos: t.slots[k].pos, name: pn(id).name, number: pn(id).number, du: t.slots[k].du, v: t.slots[k].v })),
     }));
     this.done = false; this.htUntil = 0; this.endAt = 0;
@@ -279,7 +283,7 @@ class Runner {
   startMsg(cid) {
     const side = this.home === cid ? 0 : this.away === cid ? 1 : -1;
     return { t: 'match', mid: this.id, side, info: this.info, label: this.label, events: this.match.events.slice(-12), detail: side >= 0 ? this.match.teamDetail(side) : null, frame: this.match.frame(), htUntil: this.htUntil ? Date.now() + (this.htUntil - performance.now()) : 0,
-      intro: this.introUntil > performance.now() ? { until: Date.now() + (this.introUntil - performance.now()), teams: this.intro } : null };
+      intro: this.introUntil > performance.now() ? { until: Date.now() + (this.introUntil - performance.now()), teams: this.intro, weather: this.match.weather } : null };
   }
   recipients() {
     const r = [this.home, this.away].filter(c => !S.participants[c].ai);
@@ -293,6 +297,7 @@ class Runner {
     if (now < this.introUntil) { if (now - this.lastFrame > 500) { this.lastFrame = now; this.sendFrame(); } return; }
     if (m.state === 'halftime' || m.state === 'et_break') {
       if (!this.htUntil) {
+        if (!this.htScore) this.htScore = [m.teams[0].score, m.teams[1].score];
         this.htUntil = now + S.config.htReal * 1000;
         const until = Date.now() + S.config.htReal * 1000;
         const stats = m.stats();
@@ -380,7 +385,10 @@ class Runner {
     S.history.push({ id: this.id, label: this.label, home: this.home, away: this.away, hs: res.hs, as: res.as, pens: res.pens, winner: res.winner, comeback, edge0: this.edge0, friendly: !!this.friendly,
       players: ratings.map(r => ({ id: r.id, side: r.side, g: r.g, a: r.a, rt: r.rt })), starters: this.setups.map(s => s.lineup), homeSetup: this.setups[0], awaySetup: this.setups[1], mom: mom ? { name: mom.name, side: mom.side, rt: mom.rt } : null, scorers: m.events.filter(e => e.type === 'goal' && !e.cancelled).map(e => ({ side: e.side, min: e.min, text: e.text })) });
     persist();
-    const end = { t: 'end', mid: this.id, res, stats: m.stats(), ratings, mom, names: [m.teams[0].name, m.teams[1].name], events: m.events.filter(e => e.big) };
+    const tsum = m.teams.map(t => tacticSummary({ formation: t.formation, slots: t.slots, tactic: t.tactic }));
+    const end = { t: 'end', mid: this.id, res, stats: m.stats(), ratings, mom, names: [m.teams[0].name, m.teams[1].name], events: m.events.filter(e => e.big || ['tactic', 'sub', 'hidden', 'goal'].includes(e.type)),
+      edge: this.edge0, ht: this.htScore || null, weather: m.weather, tactics: tsum, startTactics: this.setups.map(s => tacticSummary(s)), label: this.label };
+    const hh = S.history[S.history.length - 1]; hh.weather = m.weather; hh.ht = this.htScore || null; hh.tactics = tsum; hh.names = end.names; hh.stats = end.stats; persist();
     for (const c of this.recipients()) send(c, end);
     renderAll(); broadcastState();
   }
@@ -462,7 +470,7 @@ function renderParticipants() {
     const on = p.ai || (net && net.connected(cid));
     return `<tr>
       <td>${i + 1}</td>
-      <td><span class="swatch" style="background:${esc(p.color)};border-color:${esc(p.color2)}"></span> <b>${esc(p.team)}</b><div class="muted">${esc(p.name)}${p.ai ? ' 🤖' : ''}</div></td>
+      <td><span class="swatch" style="background:${esc(p.color)};border-color:${esc(p.color2)}"></span> <b>${esc(p.team)}</b><div class="muted">${esc(p.name)}${p.ai ? ' 🤖' : ''}${p.title ? ` · <span class="ok">${esc(p.title)}</span> (칭호 ${p.badges})` : ''}</div></td>
       <td>${p.ai ? '🤖' : on ? '<span class="ok">● 접속</span>' : '<span class="muted">○ 끊김</span>'}</td>
       <td>${p.setup && p.submittedAt ? `<span class="ok">✅ 제출</span><div class="muted small">${esc(tacticSummary(p.setup))}</div>` : '<span class="muted">미제출 (자동 배치)</span>'}</td>
       <td class="acts">
@@ -610,6 +618,7 @@ function renderTournament() {
       <label>하프타임 <input id="c-ht" type="number" min="10" max="180" value="${C.htReal}" class="in-num">초</label>
       <label><input id="c-et" type="checkbox" ${C.extraTime ? 'checked' : ''}> 연장전</label>
       <label><input id="c-3rd" type="checkbox" ${C.thirdPlace ? 'checked' : ''}> 3·4위전</label>
+      <label><input id="c-weather" type="checkbox" ${C.weather ? 'checked' : ''}> 날씨 이벤트</label>
     </div></div>
     <p class="muted small">참가 ${n}팀 → ${C.groups}개 조 (조당 약 ${(n / Math.max(1, C.groups)).toFixed(1)}팀) · 예상 경기 시간 1경기 약 ${Math.round((C.halfReal * 2 + C.htReal + 20) / 60)}분</p>
     <div class="row gap"><button id="t-draw" class="primary">${T ? '조 다시 추첨' : '🎲 조 추첨'}</button>${T ? '<button id="t-reset" class="danger sm">대회 초기화</button>' : ''}</div></div>`;
@@ -626,13 +635,13 @@ function renderTournament() {
     <div class="matches">${cur.map(m => matchRow(m)).join('')}</div></div>`;
     if (T.phase === 'done') html += `<div class="card champion"><div class="trophy">🏆</div><h2>우승: ${esc(pName(T.champion))}</h2><p>${esc((S.participants[T.champion] || {}).name || '')} 감독</p></div>`;
     const pb = Object.entries(S.predPts).filter(([c]) => S.participants[c] && !S.participants[c].ai).sort((x, y) => y[1] - x[1]).slice(0, 10);
-    html += `<div class="row gap wrap"><div class="card grow"><div class="row between"><h3>🏅 시상식</h3><button id="t-awards" class="primary">🏆 시상식 진행</button></div><p class="small muted">지금까지 기록으로 득점왕·최고 평점·명장상·예측왕 등을 발표해요. (대회가 끝나면 학생 화면에도 표시)</p></div>
+    html += `<div class="row gap wrap"><div class="card grow"><div class="row between"><h3>🏅 시상식</h3><div class="row gap"><button id="t-report" class="sm">📄 경기 리포트 (인쇄)</button><button id="t-awards" class="primary">🏆 시상식 진행</button></div></div><p class="small muted">지금까지 기록으로 득점왕·최고 평점·명장상·예측왕 등을 발표해요. (대회가 끝나면 학생 화면에도 표시)</p></div>
       <div class="card grow"><h3>🔮 승부 예측 순위</h3>${pb.length ? `<ol class="small">${pb.map(([c, n]) => `<li>${teamTag(c)} <b>${n}</b>회 적중</li>`).join('')}</ol>` : '<p class="small muted">아직 적중 기록이 없어요.</p>'}</div></div>`;
     html += `<div class="groups">${T.groups.map(g => groupTable(T, g)).join('')}</div>`;
     if (T.knockout) html += bracketHTML(T);
   }
   $('#tournament').innerHTML = html;
-  const cfg = () => { C.groups = +$('#c-groups').value || 6; C.advance = +$('#c-adv').value; C.halfReal = +$('#c-half').value || 150; C.htReal = +$('#c-ht').value || 40; C.extraTime = $('#c-et').checked; C.thirdPlace = $('#c-3rd').checked; persist(); };
+  const cfg = () => { C.groups = +$('#c-groups').value || 6; C.advance = +$('#c-adv').value; C.halfReal = +$('#c-half').value || 150; C.htReal = +$('#c-ht').value || 40; C.extraTime = $('#c-et').checked; C.thirdPlace = $('#c-3rd').checked; C.weather = $('#c-weather').checked; persist(); };
   $$('#tournament .card input, #tournament .card select').forEach(el => el.onchange = () => { cfg(); renderTournament(); });
   $('#t-draw').onclick = () => {
     if (S.order.length < 2) return toast('참가자가 2명 이상 필요해요');
@@ -646,6 +655,7 @@ function renderTournament() {
   const tn = $('#t-next'); if (tn) tn.onclick = () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); };
   const tg = $('#t-golive'); if (tg) tg.onclick = () => setTab('live');
   const ta = $('#t-awards'); if (ta) ta.onclick = showAwards;
+  const tr2 = $('#t-report'); if (tr2) tr2.onclick = printReport;
 }
 function matchRow(m) {
   const T = S.tournament; const r = T.results[m.id]; const run = runners[m.id];
@@ -668,6 +678,30 @@ function bracketHTML(T) {
     const res = T.results[m.id];
     return `<div class="bm ${m.stage === 'third' ? 'third' : ''}"><div class="${res && res.winner === m.home ? 'win' : ''}">${teamTag(m.home)}<b>${res ? res.hs : ''}</b></div><div class="${res && res.winner === m.away ? 'win' : ''}">${teamTag(m.away)}<b>${res ? res.as : ''}</b></div>${res && res.pens ? `<small>PK ${res.pens[0]}:${res.pens[1]}</small>` : ''}${m.stage === 'third' ? '<small>3·4위전</small>' : ''}</div>`;
   }).join('')}</div>`).join('')}</div></div>`;
+}
+
+function printReport() {
+  const H = S.history.filter(h => h.names);
+  if (!H.length) return toast('아직 기록된 경기가 없어요');
+  const aw = computeAwards();
+  const tn = c => S.participants[c] ? `${esc(S.participants[c].team)} <small>(${esc(S.participants[c].name)})</small>` : '?';
+  const rows = H.map(h => `<section><h3>${esc(h.label)}${h.friendly ? ' (친선)' : ''} ${h.weather && WEATHER[h.weather] ? WEATHER[h.weather].icon : ''}</h3>
+    <table><tr><th>${tn(h.home)}</th><th class="sc">${h.hs} : ${h.as}${h.pens ? `<br><small>PK ${h.pens[0]}:${h.pens[1]}</small>` : ''}</th><th>${tn(h.away)}</th></tr>
+    <tr><td>${esc((h.tactics || [])[0] || '')}</td><td class="sc small">최종 전술</td><td>${esc((h.tactics || [])[1] || '')}</td></tr>
+    ${h.ht ? `<tr><td></td><td class="sc small">전반 ${h.ht[0]}:${h.ht[1]}</td><td></td></tr>` : ''}
+    ${h.stats ? `<tr><td>점유율 ${h.stats[0].poss}% · 슈팅 ${h.stats[0].shots}(${h.stats[0].sot})</td><td class="sc small">기록</td><td>점유율 ${h.stats[1].poss}% · 슈팅 ${h.stats[1].shots}(${h.stats[1].sot})</td></tr>` : ''}</table>
+    <p class="small">⚽ ${(h.scorers || []).map(s => `${esc(s.min)} ${esc(s.text.replace(/^⚽ 골!!! /, ''))}`).join(' / ') || '득점 없음'}${h.mom ? ` · MVP ${esc(h.mom.name)} (${h.mom.rt})` : ''}</p></section>`).join('');
+  const w = window.open('', '_blank');
+  if (!w) return toast('팝업이 차단되었어요. 팝업을 허용해 주세요.');
+  w.document.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>Football Manager BK 경기 리포트</title><style>
+    body{font-family:system-ui,'Malgun Gothic',sans-serif;margin:24px;color:#111} h1{margin:0 0 4px} section{border:1px solid #ccc;border-radius:10px;padding:10px 14px;margin:10px 0;page-break-inside:avoid}
+    table{width:100%;border-collapse:collapse} th,td{padding:4px 6px;text-align:left;vertical-align:top;font-size:13px} th:last-child,td:last-child{text-align:right} .sc{text-align:center!important;width:110px;font-size:18px} .small{font-size:12px;color:#555}
+    .aw{display:inline-block;border:1px solid #e0c060;background:#fff8e0;border-radius:8px;padding:6px 10px;margin:4px;font-size:13px} @media print{button{display:none}}</style></head><body>
+    <button onclick="print()" style="float:right;padding:8px 14px">🖨 인쇄 / PDF 저장</button>
+    <h1>⚽ Football Manager BK 경기 리포트</h1><p class="small">${new Date().toLocaleString('ko-KR')} · 총 ${H.length}경기</p>
+    ${aw.length ? `<h2>🏅 시상</h2>${aw.map(a => `<span class="aw">${a.icon} <b>${esc(a.title)}</b> — ${esc(a.who)}</span>`).join('')}` : ''}
+    <h2>경기 기록</h2>${rows}</body></html>`);
+  w.document.close();
 }
 
 function showAwards() {
@@ -724,7 +758,8 @@ function introHTML(teams, secs) {
     <div class="it-head">${esc(t.name)}<small>${esc(t.manager)} 감독 · ${esc(t.formation)}</small></div>
     <div class="it-pitch">${t.lineup.map(p => `<span class="it-dot" style="left:${p.pos === 'GK' ? 50 : 6 + p.v / 68 * 88}%;top:${p.pos === 'GK' ? 92 : 82 - p.du / 40 * 70}%"><b>${esc(p.number)}</b><i>${esc(p.name)}</i></span>`).join('')}</div>
     <ol class="it-list">${t.lineup.map(p => `<li><span>${p.pos}</span>${esc(p.name)}</li>`).join('')}</ol></div>`;
-  return `<div class="intro">${card(teams[0])}<div class="it-vs">VS<div class="it-count">${secs}</div></div>${card(teams[1])}</div>`;
+  const W = WEATHER[(runners[viewId] || {}).match ? runners[viewId].match.weather : 'clear'] || WEATHER.clear;
+  return `<div class="intro">${card(teams[0])}<div class="it-vs">VS<div class="it-count">${secs}</div><div class="it-w">${W.icon}<small>${W.name}</small></div></div>${card(teams[1])}</div>`;
 }
 function setupRenderer(force) {
   const cv = $('#gm-pitch'); if (!cv) return;
@@ -735,6 +770,7 @@ function setupRenderer(force) {
     const names = {};
     for (const [side, t] of r.info.teams.entries()) for (const p of t.players) names[side + ':' + p.id] = { name: p.name, number: p.number };
     renderer.setTeams(r.match.teams.map(t => ({ color: t.color, color2: t.color2, gk: '#212121' })), names);
+    renderer.weather = r.match.weather;
     lastEvLen = -1;
   }
 }
@@ -777,9 +813,9 @@ function gmFrame() {
     <div class="sb-team" style="--c:${m.teams[0].color};--c2:${contrast(m.teams[0].color)}">${esc(m.teams[0].name)}</div>
     <div class="sb-score">${m.teams[0].score} : ${m.teams[1].score}${m.pens ? `<small>PK ${m.pens.score[0]}:${m.pens.score[1]}</small>` : ''}</div>
     <div class="sb-team" style="--c:${m.teams[1].color};--c2:${contrast(m.teams[1].color)}">${esc(m.teams[1].name)}</div>
-    <div class="sb-clock">${periodLabel(m.period, m.state)} ${m.state === 'play' ? fmtClock(m.clockSec()) : ''} ${sp > 15 && m.state === 'play' ? '<span class="ff">⏩</span>' : ''}${r.htUntil ? ` · 후반까지 ${Math.max(0, Math.ceil((r.htUntil - performance.now()) / 1000))}초` : ''}</div>`;
+    <div class="sb-clock">${WEATHER[m.weather] ? WEATHER[m.weather].icon + ' ' : ''}${periodLabel(m.period, m.state)} ${m.state === 'play' ? fmtClock(m.clockSec()) : ''} ${sp > 15 && m.state === 'play' ? '<span class="ff">⏩</span>' : ''}${r.htUntil ? ` · 후반까지 ${Math.max(0, Math.ceil((r.htUntil - performance.now()) / 1000))}초` : ''}</div>`;
   if (lastEvLen !== m.events.length || lastViewForEv !== viewId) {
-    if (lastViewForEv === viewId && lastEvLen >= 0) for (const e of m.events.slice(lastEvLen)) speak(e);
+    if (lastViewForEv === viewId && lastEvLen >= 0) for (const e of m.events.slice(lastEvLen)) { speak(e); playEvent(e); }
     lastEvLen = m.events.length; lastViewForEv = viewId;
     const evs = m.events.slice(-40).reverse();
     $('#gm-feed').innerHTML = evs.map(e => `<div class="ev ev-${e.type} ${e.big ? 'big' : ''} ${e.cancelled ? 'cancelled' : ''}"><span class="min">${e.min}</span>${e.side >= 0 ? `<span class="swatch" style="background:${m.teams[e.side].color}"></span>` : ''}${esc(e.text)}</div>`).join('');
@@ -820,6 +856,7 @@ window.addEventListener('DOMContentLoaded', () => {
   $('#btn-full').onclick = () => { const el = $('#live-main'); if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen && el.requestFullscreen(); setTimeout(() => renderer && renderer.resize(), 200); };
   $('#btn-pause').onclick = () => { paused = !paused; $('#btn-pause').textContent = paused ? '▶ 재개' : '⏸ 일시정지'; };
   $('#btn-speed').onclick = () => { speedMul = speedMul === 1 ? 2 : speedMul === 2 ? 0.5 : 1; $('#btn-speed').textContent = `속도 x${speedMul}`; };
+  $('#btn-sfx').onclick = () => { setSound(!soundOn()); $('#btn-sfx').textContent = soundOn() ? '🔊 효과음 ON' : '🔈 효과음'; if (soundOn()) playEvent({ type: 'kickoff' }); };
   $('#btn-tts').onclick = () => { tts = !tts; $('#btn-tts').textContent = tts ? '🔊 음성 중계 ON' : '🔇 음성 중계'; if (tts && window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance('음성 중계를 시작합니다')); };
   $('#btn-skipht').onclick = () => { const r = runners[viewId]; if (r && r.htUntil) r.htUntil = performance.now(); };
   window.addEventListener('resize', () => renderer && renderer.resize());
@@ -831,7 +868,7 @@ window.addEventListener('DOMContentLoaded', () => {
   setInterval(() => { renderTop(); broadcastLive(); }, 3000);
   setInterval(() => { if ($('#panel-tournament').classList.contains('on')) renderTournament(); if ($('#panel-people').classList.contains('on')) { const a = document.activeElement; if (!a || a.tagName !== 'TEXTAREA') renderParticipants(); } }, 4000);
   // 테스트용 핸들
-  window.__gm = { S, runners, startRound, computeAwards, showAwards, aiParticipant, persist, renderAll, speed: v => { speedMul = v; }, advance: () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); } };
+  window.__gm = { S, runners, startRound, computeAwards, showAwards, printReport, aiParticipant, persist, renderAll, speed: v => { speedMul = v; }, advance: () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); } };
 });
 
 const HELP = `<h2>📖 진행 가이드</h2>

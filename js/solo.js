@@ -17,8 +17,9 @@ export class LocalGame {
     if (aiCol[0] === me.color) aiCol = TEAM_COLORS[(level * 3 + 5) % TEAM_COLORS.length];
     const mk = (name, s, color, color2) => ({ name, color, color2, formation: s.formation, slots: s.slots, tactic: s.tactic, lineup: s.lineup, bench: s.bench, captain: s.captain, pk: s.pk, fk: s.fk, corner: s.corner });
     this.setups = [my, ai];
-    this.match = new Match({ home: mk(me.team || '우리 팀', my, me.color, me.color2), away: mk(AI_NAMES[level - 1], ai, aiCol[0], aiCol[1]), roster, knockout, extraTime: false });
+    this.match = new Match({ home: mk(me.team || '우리 팀', my, me.color, me.color2), away: mk(AI_NAMES[level - 1], ai, aiCol[0], aiCol[1]), roster, knockout, extraTime: false, weather: 'random' });
     this.match.teams[1].bonus = AI_BONUS[level] || 1; this.match._retac();
+    this.edge0 = this.match.teams.map(t => t.edge);
     this.label = `AI 챌린지 Lv.${level} ${AI_LEVELS[level - 1].icon} ${AI_LEVELS[level - 1].name}`;
     this.acc = 0; this.htUntil = 0; this.done = false; this.evSent = 0; this.lastFrame = 0; this.lastDetail = 0; this.lastAI = 0; this.replaySent = new Set();
     const now = performance.now();
@@ -29,7 +30,7 @@ export class LocalGame {
   }
   start() {
     const m = this.match;
-    this.out({ t: 'match', mid: this.id, side: 0, info: m.info(), label: this.label, events: m.events.slice(), detail: m.teamDetail(0), frame: m.frame(), intro: { until: Date.now() + 6000, teams: this.intro } });
+    this.out({ t: 'match', mid: this.id, side: 0, info: m.info(), label: this.label, events: m.events.slice(), detail: m.teamDetail(0), frame: m.frame(), intro: { until: Date.now() + 6000, teams: this.intro, weather: m.weather } });
     this.last = performance.now();
     this.timer = setInterval(() => this.tick(), 33);
   }
@@ -58,6 +59,7 @@ export class LocalGame {
     if (now < this.introUntil) return;
     if (m.state === 'halftime') {
       if (!this.htUntil) {
+        if (!this.htScore) this.htScore = [m.teams[0].score, m.teams[1].score];
         this.htUntil = now + this.htReal * 1000;
         const ti = m.tacticInfo(0);
         aiManage(m, 1, this.level);
@@ -89,6 +91,8 @@ export class LocalGame {
     const ratings = m.ratings().sort((a, b) => b.rt - a.rt);
     const w = m.winner();
     const res = { hs: m.teams[0].score, as: m.teams[1].score, pens: m.pens ? m.pens.score : null, winner: w };
-    this.out({ t: 'end', mid: this.id, res, stats: m.stats(), ratings, mom: ratings[0], names: [m.teams[0].name, m.teams[1].name], events: m.events.filter(e => e.big), solo: { level: this.level, win: w === 0, draw: w === -1 } });
+    this.out({ t: 'end', mid: this.id, res, stats: m.stats(), ratings, mom: ratings[0], names: [m.teams[0].name, m.teams[1].name], events: m.events.filter(e => e.big || ['tactic', 'sub', 'hidden', 'goal'].includes(e.type)),
+      edge: this.edge0, ht: this.htScore || null, weather: m.weather, label: this.label,
+      tactics: m.teams.map(t => tacticSummary({ formation: t.formation, slots: t.slots, tactic: t.tactic })), startTactics: this.setups.map(s => tacticSummary(s)), solo: { level: this.level, win: w === 0, draw: w === -1 } });
   }
 }
