@@ -90,6 +90,19 @@ function enterMain() {
   $('#m-team').textContent = ME.team; $('#m-name').textContent = ME.name + ' 감독';
   $('#m-swatch').style.background = ME.color; $('#m-swatch').style.borderColor = ME.color2;
   $$('.st-nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+  $('.st-team').onclick = () => {
+    openSheet(`<h3>내 정보</h3><label class="col">팀 이름<input id="e-team" maxlength="14" value="${esc(ME.team)}"></label>
+      <div class="colors mt">${TEAM_COLORS.map(([c, c2]) => `<button class="cbtn ${ME.color === c ? 'on' : ''}" data-c="${c}" data-c2="${c2}" style="background:${c};border-color:${c2}"></button>`).join('')}</div>
+      <button id="e-save" class="primary full mt">저장</button><button id="e-out" class="link full mt">처음 화면으로 (방 코드·이름 다시 입력)</button>`);
+    let col = [ME.color, ME.color2];
+    $$('#sheet .cbtn').forEach(x => x.onclick = () => { col = [x.dataset.c, x.dataset.c2]; $$('#sheet .cbtn').forEach(y => y.classList.toggle('on', y === x)); });
+    $('#e-save').onclick = () => {
+      ME.team = $('#e-team').value.trim() || ME.team; [ME.color, ME.color2] = col; persist();
+      send({ t: 'team', team: ME.team, color: ME.color, color2: ME.color2 });
+      $('#m-team').textContent = ME.team; $('#m-swatch').style.background = ME.color; closeSheet();
+    };
+    $('#e-out').onclick = () => { if (confirm('처음 화면으로 갈까요? (전술은 폰에 남아있어요)')) { ME.room = ''; persist(); location.href = location.pathname; } };
+  };
   renderMainTabs(); renderSaveBar();
 }
 function showTab(t) {

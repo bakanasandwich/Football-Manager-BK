@@ -598,6 +598,7 @@ function renderAll() {
 // ---------------------------------------------------------------- 시작
 window.addEventListener('DOMContentLoaded', () => {
   $$('.gm-tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+  $('#btn-help').onclick = () => modal(HELP);
   $('#modal').onclick = e => { if (e.target.id === 'modal' || e.target.classList.contains('mclose')) closeModal(); };
   $('#btn-full').onclick = () => { const el = $('#live-main'); if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen && el.requestFullscreen(); setTimeout(() => renderer && renderer.resize(), 200); };
   $('#btn-pause').onclick = () => { paused = !paused; $('#btn-pause').textContent = paused ? '▶ 재개' : '⏸ 일시정지'; };
@@ -614,6 +615,30 @@ window.addEventListener('DOMContentLoaded', () => {
   // 테스트용 핸들
   window.__gm = { S, runners, startRound, aiParticipant, persist, renderAll, speed: v => { speedMul = v; }, advance: () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); } };
 });
+
+const HELP = `<h2>📖 진행 가이드</h2>
+<h3>추천 시간표 (13:50 ~ 15:40)</h3>
+<table class="tbl"><tbody>
+<tr><td>13:50 – 14:00</td><td><b>접속 · 팀 만들기</b> — [참가자] 탭의 QR을 프로젝터에 띄우고 학생 입장. 팀 이름·색상 정하기</td></tr>
+<tr><td>14:00 – 14:15</td><td><b>전술 짜기</b> — 포메이션·선발 11명·전술 선택 (자동 저장). [참가자] → 친선전으로 시범 경기 한 판 보여주기</td></tr>
+<tr><td>14:15 – 14:40</td><td><b>조별리그 3라운드</b> — [대회] → 조 추첨 → 라운드 시작. 한 라운드 약 7분 (조당 3팀이면 매 라운드 1팀 휴식·관전)</td></tr>
+<tr><td>14:40 – 14:50</td><td><b>8강</b> (동시 진행, 프로젝터로 한 경기 중계)</td></tr>
+<tr><td>14:50 – 15:00</td><td><b>4강</b></td></tr>
+<tr><td>15:00 – 15:15</td><td><b>결승 · 3·4위전</b> — 결승은 [대회 설정]에서 하프 길이를 늘려도 좋아요 (예: 240초)</td></tr>
+<tr><td>15:15 – 15:40</td><td>시상 · 정리 (여유 시간)</td></tr>
+</tbody></table>
+<h3>운영 팁</h3>
+<ul>
+<li>경기는 모두 <b>이 GM 화면에서 계산</b>됩니다. 경기 중에는 이 탭을 닫거나 새로고침하지 마세요. (대회 기록은 자동 저장됩니다)</li>
+<li>학생은 경기 중에 <b>교체(5명, 3번의 기회 + 하프타임) · 전술 변경 · 히든카드(경기당 1회)</b>를 할 수 있어요.</li>
+<li>참가자가 전술을 제출하지 않으면 추천 라인업으로 자동 출전합니다.</li>
+<li>결석생 자리는 <b>🤖 AI 팀 추가</b>로 채울 수 있어요.</li>
+<li><b>인터넷이 불안정할 때</b>: 학생 화면 아래의 [전술 코드]를 카톡으로 받아 [참가자] → 코드 입력. 경기는 프로젝터 화면으로 함께 봅니다.</li>
+<li>접속 경로 표시: <b>P2P</b>(학생 폰과 직접 연결) / <b>릴레이</b>(인터넷 중계 서버). 둘 중 하나만 초록색이어도 됩니다.</li>
+<li>중계 화면: ⛶ 전체화면, ⏸ 일시정지, 속도 조절, 하프타임 건너뛰기.</li>
+</ul>
+<h3>경기 규칙</h3>
+<p class="small">FIFA 규칙 기반: 오프사이드 · 파울/프리킥/페널티킥 · 경고 누적 퇴장/다이렉트 퇴장 · 부상 · 5명 교체(3번의 기회) · VAR(득점·PK·레드카드 확인) · 골라인 판독기 · 낮은 확률의 오심 · 추가시간 · 토너먼트는 연장전과 승부차기.</p>`;
 
 function broadcastLive() {
   const live = Object.values(runners).filter(r => !r.done).map(r => r.summary());

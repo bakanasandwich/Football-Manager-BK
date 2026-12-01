@@ -830,7 +830,7 @@ export class Match {
     const trap = o.tactic.trap === 'on';
     if (trap) margin += 0.6;
     const truly = margin > 0;
-    const close = Math.abs(margin) < 0.4 ? 0.97 : Math.abs(margin) < 1.0 ? 0.97 : 0.998;
+    const close = Math.abs(margin) < 0.4 ? 0.985 : Math.abs(margin) < 1.0 ? 0.996 : 1;
     const correct = this.rng() < close;
     const flagged = correct ? truly : !truly;
     if (flagged) {
