@@ -1,0 +1,621 @@
+// ===== Football Manager BK : GM(교사) 화면 =====
+import { DEFAULT_ROSTER } from './roster.js';
+import { FORMATIONS, TACTIC_OPTIONS, DEFAULT_TACTIC, TEAM_COLORS, ATTR_GROUPS, ATTR_KEYS, POSITIONS, TRAITS, HEIGHTS, BUILDS, FEET, WEAK_FOOT, ATTR_FROM_KR } from './data.js';
+import { Match, autoLineup } from './engine.js';
+import { HostNet, randomRoom, randomId, decodeCode } from './net.js';
+import { createTournament, currentMatches, roundDone, advanceRound, standings, recordResult, qualifiers, allMatches } from './tournament.js';
+import { PitchRenderer, toPos, fmtClock, periodLabel, contrast } from './render.js';
+import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, defaultSetup, tacticSummary, gradeBadge } from './common.js';
+
+const KEY = 'fmbk-gm-v1';
+const S = load(KEY, null) || {
+  room: randomRoom(), roster: DEFAULT_ROSTER, participants: {}, order: [], tournament: null,
+  config: { groups: 6, advance: 8, halfReal: 150, htReal: 40, etReal: 45, thirdPlace: true, extraTime: true },
+  history: [],
+};
+if (!S.config.etReal) S.config.etReal = 45;
+const persist = () => save(KEY, S);
+
+let net = null;
+const runners = {};            // matchId -> Runner
+const watchers = {};           // cid -> matchId (관전)
+let viewId = null;             // GM 중계 화면에서 보는 경기
+let paused = false, speedMul = 1;
+let renderer = null;
+let netStatus = {};
+
+// ---------------------------------------------------------------- 참가자
+function teamOf(cid) { return S.participants[cid]; }
+function pName(cid) { const p = teamOf(cid); return p ? p.team || p.name : '?'; }
+
+function aiParticipant(i) {
+  const forms = Object.keys(FORMATIONS);
+  const f = forms[(Math.random() * forms.length) | 0];
+  const t = { ...DEFAULT_TACTIC };
+  for (const k in TACTIC_OPTIONS) { const o = TACTIC_OPTIONS[k].opts; t[k] = o[(Math.random() * o.length) | 0][0]; }
+  const cid = 'ai-' + randomId(6);
+  const col = TEAM_COLORS[(S.order.length) % TEAM_COLORS.length];
+  S.participants[cid] = { cid, name: `AI 감독 ${i}`, team: `AI FC ${i}`, color: col[0], color2: col[1], ai: true, setup: { ...defaultSetup(S.roster, f), tactic: t }, submittedAt: Date.now() };
+  S.order.push(cid);
+}
+
+// ---------------------------------------------------------------- 네트워크
+function startNet() {
+  if (net) net.close();
+  const local = new URLSearchParams(location.search).get('local');
+  net = new HostNet(S.room, {
+    onMessage, transports: local ? ['local'] : ['local', 'peer', 'mqtt'],
+    onStatus: st => { netStatus = st; renderTop(); },
+  });
+  net.start();
+}
+
+function send(cid, msg) { if (net) net.send(cid, msg); }
+
+function onMessage(cid, msg, via, reply) {
+  if (!msg || !msg.t) return;
+  const p = S.participants[cid];
+  if (p) p.lastSeen = Date.now();
+  switch (msg.t) {
+    case 'hello': {
+      const name = String(msg.name || '').slice(0, 16).trim() || '이름없음';
+      if (!p) {
+        const col = TEAM_COLORS[S.order.length % TEAM_COLORS.length];
+        S.participants[cid] = { cid, name, team: String(msg.team || name + ' FC').slice(0, 16), color: msg.color || col[0], color2: msg.color2 || col[1], setup: null, joinedAt: Date.now(), lastSeen: Date.now() };
+        S.order.push(cid);
+        toast(`👋 ${name} 입장`);
+      } else {
+        p.name = name; if (msg.team) p.team = String(msg.team).slice(0, 16);
+        if (msg.color) { p.color = msg.color; p.color2 = msg.color2 || p.color2; }
+      }
+      if (msg.setup) { S.participants[cid].setup = sanitizeSetup(msg.setup, S.roster); S.participants[cid].submittedAt = msg.submittedAt || Date.now(); }
+      persist();
+      const w = { t: 'welcome', cid, room: S.room, roster: S.roster, config: S.config };
+      reply ? reply(w) : send(cid, w);
+      sendState(cid);
+      // 진행 중인 경기가 있으면 다시 합류
+      for (const r of Object.values(runners)) if (!r.done && (r.home === cid || r.away === cid)) send(cid, r.startMsg(cid));
+      renderAll();
+      break;
+    }
+    case 'team': {
+      if (!p) return;
+      if (msg.team) p.team = String(msg.team).slice(0, 16);
+      if (msg.color) { p.color = msg.color; p.color2 = msg.color2 || '#fff'; }
+      persist(); renderAll(); broadcastState();
+      break;
+    }
+    case 'setup': {
+      if (!p) return;
+      p.setup = sanitizeSetup(msg.setup, S.roster);
+      p.submittedAt = Date.now();
+      if (msg.team) p.team = String(msg.team).slice(0, 16);
+      if (msg.color) { p.color = msg.color; p.color2 = msg.color2 || '#fff'; }
+      persist();
+      send(cid, { t: 'ack', what: 'setup', ok: true, msg: '전술이 제출되었습니다! ✅' });
+      renderAll();
+      break;
+    }
+    case 'cmd': {
+      const r = runners[msg.mid];
+      if (!r || r.done) return send(cid, { t: 'cmdres', ok: false, msg: '경기가 진행 중이 아니에요.' });
+      const side = r.home === cid ? 0 : r.away === cid ? 1 : -1;
+      if (side < 0) return;
+      const res = r.match.command(side, msg.cmd);
+      send(cid, { t: 'cmdres', ok: res.ok, msg: res.msg || (res.ok ? '적용되었습니다.' : '실패했어요.'), kind: msg.cmd.type });
+      r.sendDetail(true);
+      break;
+    }
+    case 'watch': {
+      watchers[cid] = msg.mid || null;
+      const r = runners[msg.mid];
+      if (r) send(cid, r.startMsg(cid));
+      break;
+    }
+    case 'ping': break;
+  }
+}
+
+// 학생에게 보내는 대회 상태
+function stateFor(cid) {
+  const T = S.tournament;
+  const teams = Object.fromEntries(S.order.map(c => { const p = S.participants[c]; return [c, { name: p.name, team: p.team, color: p.color, color2: p.color2, ai: !!p.ai }]; }));
+  let my = null;
+  if (T) {
+    const cur = currentMatches(T);
+    const m = cur.find(x => x.home === cid || x.away === cid);
+    if (m && !T.results[m.id]) {
+      const opp = m.home === cid ? m.away : m.home;
+      const last = [...S.history].reverse().find(h => h.home === opp || h.away === opp);
+      const oppSetup = last ? (last.home === opp ? last.homeSetup : last.awaySetup) : null;
+      my = { matchId: m.id, label: m.label, opponent: opp, home: m.home === cid, scout: oppSetup ? { formation: oppSetup.formation, tactic: oppSetup.tactic, summary: tacticSummary(oppSetup), vs: pName(last.home === opp ? last.away : last.home), score: `${last.hs}:${last.as}` } : null };
+    }
+  }
+  const live = Object.values(runners).filter(r => !r.done).map(r => r.summary());
+  return {
+    t: 'state', teams, my, live,
+    tournament: T ? {
+      phase: T.phase, round: T.round, champion: T.champion,
+      groups: T.groups.map(g => ({ name: g.name, table: standings(T, g.name) })),
+      current: currentMatches(T).map(m => ({ ...m, res: T.results[m.id] || null })),
+      knockout: T.knockout ? { names: T.knockout.names, rounds: T.knockout.rounds.map(r => r.map(m => ({ ...m, res: T.results[m.id] || null }))) } : null,
+      results: allMatches(T).filter(m => T.results[m.id]).map(m => ({ ...m, res: T.results[m.id] })),
+    } : null,
+  };
+}
+function sendState(cid) { send(cid, stateFor(cid)); }
+function broadcastState() { for (const cid of S.order) if (!S.participants[cid].ai) sendState(cid); }
+
+// ---------------------------------------------------------------- 경기 진행
+class Runner {
+  constructor(def, opts = {}) {
+    this.def = def; this.id = def.id; this.home = def.home; this.away = def.away;
+    const H = S.participants[def.home], A = S.participants[def.away];
+    const hs = sanitizeSetup(H.setup, S.roster), as = sanitizeSetup(A.setup, S.roster);
+    if (!H.setup) H.setup = hs; if (!A.setup) A.setup = as;
+    this.setups = [hs, as];
+    let c2 = A.color;
+    if (similar(H.color, A.color)) c2 = A.color2 && !similar(A.color2, H.color) ? A.color2 : (similar(H.color, '#ffffff') ? '#212121' : '#ffffff');
+    const mk = (p, s, color) => ({ name: p.team || p.name, color, color2: color === p.color ? p.color2 : (p.color || '#000'), formation: s.formation, tactic: s.tactic, lineup: s.lineup, bench: s.bench, captain: s.captain, pk: s.pk, fk: s.fk, corner: s.corner });
+    this.match = new Match({ home: mk(H, hs, H.color), away: mk(A, as, c2), roster: S.roster, knockout: def.stage !== 'group', extraTime: S.config.extraTime });
+    this.acc = 0; this.periodStart = performance.now(); this.lastFrame = 0; this.lastDetail = 0; this.evSent = 0;
+    this.done = false; this.htUntil = 0; this.endAt = 0;
+    this.info = this.match.info();
+    this.label = def.label;
+  }
+  summary() {
+    const m = this.match;
+    return { id: this.id, label: this.label, home: this.home, away: this.away, names: [m.teams[0].name, m.teams[1].name], colors: [m.teams[0].color, m.teams[1].color], score: [m.teams[0].score, m.teams[1].score], clock: m.clockSec(), state: m.state, pen: m.pens ? m.pens.score : null, done: this.done };
+  }
+  startMsg(cid) {
+    const side = this.home === cid ? 0 : this.away === cid ? 1 : -1;
+    return { t: 'match', mid: this.id, side, info: this.info, label: this.label, events: this.match.events.slice(-12), detail: side >= 0 ? this.match.teamDetail(side) : null, frame: this.match.frame(), htUntil: this.htUntil ? Date.now() + (this.htUntil - performance.now()) : 0 };
+  }
+  recipients() {
+    const r = [this.home, this.away].filter(c => !S.participants[c].ai);
+    for (const [c, mid] of Object.entries(watchers)) if (mid === this.id && !r.includes(c)) r.push(c);
+    return r;
+  }
+  tick(dt) {
+    const m = this.match;
+    if (this.done) return;
+    const now = performance.now();
+    if (m.state === 'halftime' || m.state === 'et_break') {
+      if (!this.htUntil) {
+        this.htUntil = now + S.config.htReal * 1000;
+        const until = Date.now() + S.config.htReal * 1000;
+        for (const c of this.recipients()) send(c, { t: 'ht', mid: this.id, until, et: m.state === 'et_break' });
+      }
+      if (now >= this.htUntil) { this.htUntil = 0; m.resume(); this.periodStart = now; this.periodClock0 = 0; }
+    } else if (m.state === 'finished') {
+      this.finish();
+    } else {
+      const sp = this.speed(now) * speedMul;
+      this.acc += sp * dt / 0.25;
+      let n = Math.floor(this.acc); this.acc -= n;
+      const per0 = m.period;
+      while (n-- > 0 && m.state !== 'finished' && m.state !== 'halftime' && m.state !== 'et_break') {
+        m.step();
+        if (m.period !== per0) { this.periodStart = now; break; }
+      }
+    }
+    if (now - this.lastFrame > 200) { this.lastFrame = now; this.sendFrame(); }
+    if (now - this.lastDetail > 1000) { this.lastDetail = now; this.sendDetail(); }
+  }
+  speed(now) {
+    const m = this.match;
+    if (m.state === 'pens') return 2.2;
+    if (m.mode === 'goal') return 3.5;
+    const et = m.period >= 3;
+    const PL = et ? 900 : 2700, R = et ? S.config.etReal : S.config.halfReal;
+    const G = PL + (m.added != null ? m.added * 60 : et ? 60 : 180);
+    const base = G / R;
+    const e = (now - this.periodStart) / 1000;
+    const need = Math.max(30, G - m.clock) / Math.max(4, R - e);
+    const k = Math.max(0.45, Math.min(4, need / base));
+    const d = m.danger();
+    const f = d >= 0.7 ? 0.22 : d >= 0.3 ? 0.7 : 1.8;
+    return Math.min(Math.max(80, base * 2), Math.max(2.5, base * f * k));
+  }
+  sendFrame() {
+    const m = this.match;
+    const ev = m.events.slice(this.evSent); this.evSent = m.events.length;
+    const msg = { t: 'f', mid: this.id, f: m.frame(), ev, ff: this.speed(performance.now()) > 15 };
+    for (const c of this.recipients()) send(c, msg);
+    if (ev.length) { renderLiveList(); }
+  }
+  sendDetail(force) {
+    const m = this.match;
+    const stats = m.stats();
+    for (const [c, side] of [[this.home, 0], [this.away, 1]]) if (!S.participants[c].ai) send(c, { t: 'd', mid: this.id, detail: m.teamDetail(side), stats });
+    for (const [c, mid] of Object.entries(watchers)) if (mid === this.id && c !== this.home && c !== this.away) send(c, { t: 'd', mid: this.id, stats });
+  }
+  finish() {
+    if (this.done) return;
+    this.done = true; this.endAt = performance.now();
+    const m = this.match;
+    this.sendFrame();
+    const w = m.winner();
+    const res = { hs: m.teams[0].score, as: m.teams[1].score, pens: m.pens ? m.pens.score : null, winner: w === 0 ? this.home : w === 1 ? this.away : null };
+    if (S.tournament) recordResult(S.tournament, this.id, res);
+    const ratings = m.ratings().sort((a, b) => b.rt - a.rt);
+    const mom = ratings[0];
+    S.history.push({ id: this.id, label: this.label, home: this.home, away: this.away, hs: res.hs, as: res.as, pens: res.pens, homeSetup: this.setups[0], awaySetup: this.setups[1], mom: mom ? { name: mom.name, side: mom.side, rt: mom.rt } : null, scorers: m.events.filter(e => e.type === 'goal' && !e.cancelled).map(e => ({ side: e.side, min: e.min, text: e.text })) });
+    persist();
+    const end = { t: 'end', mid: this.id, res, stats: m.stats(), ratings, mom, names: [m.teams[0].name, m.teams[1].name], events: m.events.filter(e => e.big) };
+    for (const c of this.recipients()) send(c, end);
+    renderAll(); broadcastState();
+  }
+}
+
+function similar(a, b) {
+  const h = s => { s = (s || '#000').replace('#', ''); if (s.length === 3) s = s.split('').map(c => c + c).join(''); return [0, 2, 4].map(i => parseInt(s.slice(i, i + 2), 16)); };
+  const [x, y] = [h(a), h(b)];
+  return Math.abs(x[0] - y[0]) + Math.abs(x[1] - y[1]) + Math.abs(x[2] - y[2]) < 140;
+}
+
+function startRound() {
+  const T = S.tournament; if (!T) return toast('먼저 조 추첨을 해주세요.');
+  const ms = currentMatches(T).filter(m => !T.results[m.id] && !runners[m.id]);
+  if (!ms.length) return toast('시작할 경기가 없습니다.');
+  for (const m of ms) runners[m.id] = new Runner(m);
+  for (const r of Object.values(runners)) if (!r.done) for (const c of r.recipients()) send(c, r.startMsg(c));
+  // 쉬는 학생은 첫 경기 관전
+  const firstId = ms[0].id;
+  for (const cid of S.order) {
+    if (S.participants[cid].ai) continue;
+    if (!ms.some(m => m.home === cid || m.away === cid)) { watchers[cid] = firstId; send(cid, runners[firstId].startMsg(cid)); }
+  }
+  if (!viewId || !runners[viewId] || runners[viewId].done) viewId = ms[ms.length - 1].id;
+  setTab('live');
+  renderAll(); broadcastState();
+}
+
+function startFriendly(h, a) {
+  const id = 'F' + Date.now().toString(36);
+  runners[id] = new Runner({ id, home: h, away: a, stage: 'group', label: '친선 경기' });
+  for (const c of runners[id].recipients()) send(c, runners[id].startMsg(c));
+  viewId = id; setTab('live'); renderAll();
+}
+
+// GM 루프 (탭이 백그라운드여도 멈추지 않도록 워커 타이머 사용)
+let lastT = performance.now();
+function loop() {
+  const now = performance.now();
+  const dt = Math.min(0.25, (now - lastT) / 1000); lastT = now;
+  if (!paused) for (const r of Object.values(runners)) r.tick(dt);
+  // 끝난 경기 정리 (2분 후)
+  for (const [id, r] of Object.entries(runners)) if (r.done && now - r.endAt > 120000 && id !== viewId) delete runners[id];
+}
+try {
+  const w = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),33)'], { type: 'text/javascript' })));
+  w.onmessage = loop;
+} catch (e) { setInterval(loop, 33); }
+
+// ---------------------------------------------------------------- 렌더링
+function setTab(t) {
+  $$('.gm-tab').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  $$('.gm-panel').forEach(p => p.classList.toggle('on', p.id === 'panel-' + t));
+  if (t === 'live') setTimeout(() => renderer && renderer.resize(), 30);
+}
+
+function studentURL() {
+  const base = location.href.replace(/gm\.html.*$/, '').replace(/[?#].*$/, '');
+  return `${base}student.html?room=${S.room}`;
+}
+
+function renderTop() {
+  const online = S.order.filter(c => !S.participants[c].ai && net && net.connected(c)).length;
+  const humans = S.order.filter(c => !S.participants[c].ai).length;
+  const dot = k => `<span class="ndot ${netStatus[k] === 'on' ? 'on' : netStatus[k] === 'fail' || netStatus[k] === 'id-taken' ? 'bad' : 'wait'}" title="${k}: ${netStatus[k] || 'off'}">${{ local: '탭', peer: 'P2P', mqtt: '릴레이' }[k]}</span>`;
+  $('#top-info').innerHTML = `
+    <div class="room">방 코드 <b>${S.room}</b></div>
+    <div class="online">👥 접속 ${online} / ${humans}명</div>
+    <div class="nets">${dot('local')}${dot('peer')}${dot('mqtt')}</div>`;
+  if (netStatus.peer === 'id-taken') $('#top-info').insertAdjacentHTML('beforeend', `<div class="warn">이 방 코드가 다른 창에서 사용 중이에요</div>`);
+}
+
+function renderParticipants() {
+  const rows = S.order.map((cid, i) => {
+    const p = S.participants[cid];
+    const on = p.ai || (net && net.connected(cid));
+    return `<tr>
+      <td>${i + 1}</td>
+      <td><span class="swatch" style="background:${esc(p.color)};border-color:${esc(p.color2)}"></span> <b>${esc(p.team)}</b><div class="muted">${esc(p.name)}${p.ai ? ' 🤖' : ''}</div></td>
+      <td>${p.ai ? '🤖' : on ? '<span class="ok">● 접속</span>' : '<span class="muted">○ 끊김</span>'}</td>
+      <td>${p.setup && p.submittedAt ? `<span class="ok">✅ 제출</span><div class="muted small">${esc(tacticSummary(p.setup))}</div>` : '<span class="muted">미제출 (자동 배치)</span>'}</td>
+      <td class="acts">
+        <button class="sm" data-act="view" data-cid="${cid}">전술 보기</button>
+        <button class="sm" data-act="code" data-cid="${cid}">코드 입력</button>
+        <button class="sm danger" data-act="del" data-cid="${cid}">삭제</button>
+      </td></tr>`;
+  }).join('');
+  $('#participants').innerHTML = `
+    <div class="row gap wrap">
+      <div class="card grow qr-card">
+        <div><h3>학생 접속 방법</h3>
+        <ol><li>휴대폰으로 QR을 찍거나 주소로 들어가요</li><li>방 코드 <b class="big">${S.room}</b> 와 이름을 입력해요</li></ol>
+        <div class="url">${esc(studentURL())}</div>
+        <div class="row gap"><button id="btn-copyurl" class="sm">주소 복사</button><button id="btn-newroom" class="sm">방 코드 새로 만들기</button><button id="btn-bigqr" class="sm">QR 크게 보기</button></div></div>
+        <div id="qr" class="qr"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row between"><h3>참가자 (${S.order.length}명)</h3>
+        <div class="row gap"><button id="btn-addai" class="sm">🤖 AI 팀 추가</button><button id="btn-friendly" class="sm">친선전 (선택 2팀)</button></div></div>
+      <table class="tbl"><thead><tr><th>#</th><th>팀</th><th>접속</th><th>전술</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan=5 class="muted center">아직 참가자가 없습니다. 학생들이 접속하면 여기에 나타나요.</td></tr>'}</tbody></table>
+    </div>`;
+  drawQR($('#qr'), studentURL(), 4);
+  $('#btn-copyurl').onclick = () => { navigator.clipboard && navigator.clipboard.writeText(studentURL()); toast('주소를 복사했어요'); };
+  $('#btn-newroom').onclick = () => { if (!confirm('방 코드를 바꾸면 학생들이 다시 접속해야 해요. 바꿀까요?')) return; S.room = randomRoom(); persist(); startNet(); renderAll(); };
+  $('#btn-bigqr').onclick = () => modal(`<div class="center"><h2>방 코드 <span class="huge">${S.room}</span></h2><div id="bigqr" class="qr big"></div><div class="url">${esc(studentURL())}</div></div>`, () => drawQR($('#bigqr'), studentURL(), 9));
+  $('#btn-addai').onclick = () => { const n = S.order.filter(c => S.participants[c].ai).length + 1; aiParticipant(n); persist(); renderAll(); };
+  $('#btn-friendly').onclick = () => {
+    const opts = S.order.map(c => `<option value="${c}">${esc(pName(c))}</option>`).join('');
+    modal(`<h3>친선 경기</h3><p class="muted">대회와 상관없이 두 팀의 경기를 돌려봅니다. (테스트·연습용)</p>
+      <div class="row gap"><select id="fh">${opts}</select> vs <select id="fa">${opts}</select></div><div class="row gap mt"><button id="fgo" class="primary">경기 시작</button></div>`, () => {
+      if (S.order[1]) $('#fa').value = S.order[1];
+      $('#fgo').onclick = () => { const h = $('#fh').value, a = $('#fa').value; if (h === a) return toast('서로 다른 팀을 고르세요'); closeModal(); startFriendly(h, a); };
+    });
+  };
+  $$('#participants [data-act]').forEach(b => b.onclick = () => {
+    const cid = b.dataset.cid, p = S.participants[cid];
+    if (b.dataset.act === 'del') { if (confirm(`${p.team} 을(를) 삭제할까요?`)) { delete S.participants[cid]; S.order = S.order.filter(c => c !== cid); persist(); renderAll(); } }
+    if (b.dataset.act === 'view') showSetup(cid);
+    if (b.dataset.act === 'code') modal(`<h3>${esc(p.team)} 전술 코드 입력</h3><p class="muted">학생 화면의 '전술 코드'를 카톡 등으로 받아서 붙여넣으세요.</p><textarea id="codein" rows="4" class="full"></textarea><button id="codego" class="primary mt">등록</button>`, () => {
+      $('#codego').onclick = () => {
+        try {
+          const o = decodeCode($('#codein').value);
+          p.setup = sanitizeSetup(o.setup || o, S.roster); p.submittedAt = Date.now();
+          if (o.team) p.team = o.team; if (o.color) { p.color = o.color; p.color2 = o.color2 || p.color2; }
+          persist(); closeModal(); renderAll(); toast('전술 코드 등록 완료');
+        } catch (e) { toast('코드를 읽을 수 없어요'); }
+      };
+    });
+  });
+}
+
+function showSetup(cid) {
+  const p = S.participants[cid];
+  const s = sanitizeSetup(p.setup, S.roster);
+  const nm = id => { const r = S.roster.find(x => x.id === id); return r ? r.name : '-'; };
+  const slots = FORMATIONS[s.formation];
+  modal(`<h3>${esc(p.team)} <span class="muted">(${esc(p.name)})</span></h3>
+    <p>${esc(tacticSummary(s))}</p>
+    <div class="row gap wrap">
+      <div><h4>선발</h4><ol>${s.lineup.map((id, i) => `<li><b>${slots[i].pos}</b> ${esc(nm(id))}${id === s.captain ? ' (C)' : ''}</li>`).join('')}</ol></div>
+      <div><h4>벤치</h4><ul>${s.bench.map(id => `<li>${esc(nm(id))}</li>`).join('')}</ul>
+      <h4>전담 키커</h4><p>PK: ${esc(nm(s.pk))} · FK: ${esc(nm(s.fk))} · CK: ${esc(nm(s.corner))}</p></div>
+      <div><h4>팀 지시</h4><ul>${Object.entries(TACTIC_OPTIONS).map(([k, o]) => `<li>${o.label}: <b>${esc((o.opts.find(x => x[0] === s.tactic[k]) || [])[1])}</b></li>`).join('')}</ul></div>
+    </div>`);
+}
+
+// ----- 선수 명단 -----
+function renderRoster() {
+  const rows = S.roster.map((p, i) => `<tr>
+    <td><input class="in-num" data-i="${i}" data-f="number" value="${esc(p.number)}"></td>
+    <td><input class="in-name" data-i="${i}" data-f="name" value="${esc(p.name)}"></td>
+    <td><input class="in-pos" data-i="${i}" data-f="positions" value="${esc((p.positions || []).join(','))}"></td>
+    <td>${sel(HEIGHTS, p.height, i, 'height')}</td><td>${sel(BUILDS, p.build, i, 'build')}</td>
+    <td>${sel(FEET, p.foot, i, 'foot')}</td><td>${sel(WEAK_FOOT, p.weakFoot, i, 'weakFoot')}</td>
+    <td><input class="in-tr" data-i="${i}" data-f="traits" value="${esc((p.traits || []).join(','))}"></td>
+    <td><button class="sm" data-attr="${i}">능력치</button></td></tr>`).join('');
+  $('#roster').innerHTML = `
+    <div class="card">
+      <div class="row between"><h3>동아리 선수 명단 (${S.roster.length}명)</h3>
+        <div class="row gap"><button id="r-push" class="primary sm">학생들에게 반영</button><button id="r-import" class="sm">텍스트로 가져오기</button><button id="r-export" class="sm">내보내기</button><button id="r-reset" class="sm danger">기본값</button></div></div>
+      <p class="muted small">포지션은 쉼표로 구분 (첫 번째가 주포지션): ${POSITIONS.join(' ')} · 특성: ${Object.keys(TRAITS).join(', ')}</p>
+      <table class="tbl roster"><thead><tr><th>번호</th><th>이름</th><th>포지션</th><th>신장</th><th>체격</th><th>주발</th><th>약발</th><th>특성</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    </div>`;
+  $$('#roster input, #roster select').forEach(el => el.onchange = () => {
+    const p = S.roster[+el.dataset.i], f = el.dataset.f;
+    if (f === 'positions') p.positions = el.value.toUpperCase().split(/[,\s/]+/).filter(x => POSITIONS.includes(x));
+    else if (f === 'traits') p.traits = el.value.split(/[,\s/]+/).filter(Boolean);
+    else if (f === 'number') p.number = +el.value || el.value;
+    else p[f] = el.value;
+    persist();
+  });
+  $$('#roster [data-attr]').forEach(b => b.onclick = () => editAttrs(+b.dataset.attr));
+  $('#r-push').onclick = () => { for (const c of S.order) if (!S.participants[c].ai) send(c, { t: 'roster', roster: S.roster }); toast('명단을 학생들에게 보냈어요'); };
+  $('#r-export').onclick = () => modal(`<h3>명단 내보내기 (JSON)</h3><textarea rows="18" class="full mono">${esc(JSON.stringify(S.roster, null, 1))}</textarea>`);
+  $('#r-reset').onclick = () => { if (confirm('기본(임시) 명단으로 되돌릴까요?')) { S.roster = JSON.parse(JSON.stringify(DEFAULT_ROSTER)); persist(); renderRoster(); } };
+  $('#r-import').onclick = () => modal(`<h3>명단 가져오기</h3><p class="muted small">JSON 배열을 붙여넣으세요. (내보내기 형식과 동일)</p><textarea id="rin" rows="14" class="full mono"></textarea><button id="rgo" class="primary mt">가져오기</button>`, () => {
+    $('#rgo').onclick = () => {
+      try { const arr = JSON.parse($('#rin').value); if (!Array.isArray(arr) || !arr.length) throw 0; S.roster = arr.map(normalizePlayer); persist(); closeModal(); renderRoster(); toast(`${arr.length}명 가져옴`); } catch (e) { toast('형식이 올바르지 않아요'); }
+    };
+  });
+}
+function normalizePlayer(p, i) {
+  const attrs = {};
+  for (const [k, v] of Object.entries(p.attrs || {})) { const key = ATTR_KEYS.includes(k) ? k : ATTR_FROM_KR[k]; if (key) attrs[key] = String(v).toUpperCase(); }
+  return { id: p.id || 'p' + (i + 1), name: p.name || '선수' + (i + 1), number: p.number ?? i + 1, positions: p.positions || ['CM'], height: p.height || 'B', build: p.build || '보통', foot: p.foot || '오른발', weakFoot: p.weakFoot || '보통', traits: p.traits || [], attrs };
+}
+function sel(opts, v, i, f) { return `<select data-i="${i}" data-f="${f}">${opts.map(o => `<option ${o === v ? 'selected' : ''}>${o}</option>`).join('')}</select>`; }
+function editAttrs(i) {
+  const p = S.roster[i];
+  modal(`<h3>${esc(p.name)} 능력치</h3><div class="attr-edit">${ATTR_GROUPS.map(g => `<div><h4>${g.label}</h4>${g.attrs.map(([k, l]) => `<label>${l} <select data-k="${k}">${['A', 'B', 'C', 'Z'].map(x => `<option ${(p.attrs[k] || 'C') === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>`).join('')}</div>`).join('')}</div>
+  <p class="muted small">A: 6~7 · B: 4~5 · C: 1~3 · Z: 경기마다 A/B/C 중 랜덤</p>`, () => {
+    $$('.attr-edit select').forEach(s => s.onchange = () => { p.attrs[s.dataset.k] = s.value; persist(); });
+  });
+}
+
+// ----- 대회 -----
+function renderTournament() {
+  const T = S.tournament;
+  const C = S.config;
+  const n = S.order.length;
+  let html = `<div class="card"><div class="row between wrap"><h3>대회 설정</h3>
+    <div class="row gap wrap">
+      <label>조 개수 <input id="c-groups" type="number" min="1" max="12" value="${C.groups}" class="in-num"></label>
+      <label>토너먼트 진출 <select id="c-adv">${[2, 4, 8, 16].map(x => `<option ${C.advance === x ? 'selected' : ''}>${x}</option>`).join('')}</select>팀</label>
+      <label>하프 길이 <input id="c-half" type="number" min="40" max="600" value="${C.halfReal}" class="in-num">초</label>
+      <label>하프타임 <input id="c-ht" type="number" min="10" max="180" value="${C.htReal}" class="in-num">초</label>
+      <label><input id="c-et" type="checkbox" ${C.extraTime ? 'checked' : ''}> 연장전</label>
+      <label><input id="c-3rd" type="checkbox" ${C.thirdPlace ? 'checked' : ''}> 3·4위전</label>
+    </div></div>
+    <p class="muted small">참가 ${n}팀 → ${C.groups}개 조 (조당 약 ${(n / Math.max(1, C.groups)).toFixed(1)}팀) · 예상 경기 시간 1경기 약 ${Math.round((C.halfReal * 2 + C.htReal + 20) / 60)}분</p>
+    <div class="row gap"><button id="t-draw" class="primary">${T ? '조 다시 추첨' : '🎲 조 추첨'}</button>${T ? '<button id="t-reset" class="danger sm">대회 초기화</button>' : ''}</div></div>`;
+  if (T) {
+    const cur = currentMatches(T);
+    const live = cur.some(m => runners[m.id] && !runners[m.id].done);
+    const done = roundDone(T);
+    const stageName = T.phase === 'group' ? `조별리그 ${T.round + 1}라운드 / ${T.rounds.length}` : T.phase === 'knockout' ? T.knockout.names[T.knockout.round] : '대회 종료';
+    html += `<div class="card"><div class="row between"><h3>현재: ${stageName}</h3><div class="row gap">
+      ${T.phase !== 'done' && !done && !live ? '<button id="t-start" class="primary big">▶ 이번 라운드 시작</button>' : ''}
+      ${live ? '<span class="live-badge">● 경기 중</span><button id="t-golive" class="sm">중계 보기</button>' : ''}
+      ${done && T.phase !== 'done' ? '<button id="t-next" class="primary big">다음 라운드로 ➜</button>' : ''}
+    </div></div>
+    <div class="matches">${cur.map(m => matchRow(m)).join('')}</div></div>`;
+    if (T.phase === 'done') html += `<div class="card champion"><div class="trophy">🏆</div><h2>우승: ${esc(pName(T.champion))}</h2><p>${esc((S.participants[T.champion] || {}).name || '')} 감독</p></div>`;
+    html += `<div class="groups">${T.groups.map(g => groupTable(T, g)).join('')}</div>`;
+    if (T.knockout) html += bracketHTML(T);
+  }
+  $('#tournament').innerHTML = html;
+  const cfg = () => { C.groups = +$('#c-groups').value || 6; C.advance = +$('#c-adv').value; C.halfReal = +$('#c-half').value || 150; C.htReal = +$('#c-ht').value || 40; C.extraTime = $('#c-et').checked; C.thirdPlace = $('#c-3rd').checked; persist(); };
+  $$('#tournament .card input, #tournament .card select').forEach(el => el.onchange = () => { cfg(); renderTournament(); });
+  $('#t-draw').onclick = () => {
+    if (S.order.length < 2) return toast('참가자가 2명 이상 필요해요');
+    if (T && !confirm('조를 다시 추첨하면 지금까지의 대회 기록이 지워져요. 계속할까요?')) return;
+    cfg();
+    S.tournament = createTournament(S.order.slice(), { groups: C.groups, advance: C.advance, thirdPlace: C.thirdPlace });
+    persist(); renderAll(); broadcastState(); drawAnimation();
+  };
+  const tr = $('#t-reset'); if (tr) tr.onclick = () => { if (confirm('대회를 초기화할까요?')) { S.tournament = null; S.history = []; persist(); renderAll(); broadcastState(); } };
+  const ts = $('#t-start'); if (ts) ts.onclick = startRound;
+  const tn = $('#t-next'); if (tn) tn.onclick = () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); };
+  const tg = $('#t-golive'); if (tg) tg.onclick = () => setTab('live');
+}
+function matchRow(m) {
+  const T = S.tournament; const r = T.results[m.id]; const run = runners[m.id];
+  const sc = r ? `${r.hs} : ${r.as}${r.pens ? ` <small>(PK ${r.pens[0]}:${r.pens[1]})</small>` : ''}` : run ? `<span class="live">${run.match.teams[0].score} : ${run.match.teams[1].score}</span>` : 'vs';
+  return `<div class="mrow ${r ? 'done' : ''}"><span class="lbl">${esc(m.label)}</span>
+    <span class="t h ${r && r.winner === m.home ? 'win' : ''}">${teamTag(m.home)}</span><span class="sc">${sc}</span><span class="t a ${r && r.winner === m.away ? 'win' : ''}">${teamTag(m.away)}</span>
+    ${run && !run.done ? `<button class="sm" data-watch="${m.id}">보기</button>` : ''}</div>`;
+}
+function teamTag(cid) { const p = S.participants[cid]; if (!p) return '?'; return `<span class="swatch" style="background:${esc(p.color)};border-color:${esc(p.color2)}"></span>${esc(p.team)}`; }
+function groupTable(T, g) {
+  const tb = standings(T, g.name);
+  const q = new Set(T.phase !== 'group' && T.knockout ? T.knockout.rounds[0].flatMap(m => [m.home, m.away]) : []);
+  return `<div class="card gtable"><h4>${g.name}조</h4><table class="tbl"><thead><tr><th></th><th>팀</th><th>경기</th><th>승</th><th>무</th><th>패</th><th>득실</th><th>승점</th></tr></thead><tbody>
+  ${tb.map((r, i) => `<tr class="${q.has(r.id) ? 'q' : ''}"><td>${i + 1}</td><td>${teamTag(r.id)}</td><td>${r.p}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gd > 0 ? '+' : ''}${r.gd}</td><td><b>${r.pts}</b></td></tr>`).join('')}
+  </tbody></table></div>`;
+}
+function bracketHTML(T) {
+  const K = T.knockout;
+  return `<div class="card"><h3>토너먼트</h3><div class="bracket">${K.rounds.map((r, i) => `<div class="bcol"><h4>${K.names[i]}</h4>${r.map(m => {
+    const res = T.results[m.id];
+    return `<div class="bm ${m.stage === 'third' ? 'third' : ''}"><div class="${res && res.winner === m.home ? 'win' : ''}">${teamTag(m.home)}<b>${res ? res.hs : ''}</b></div><div class="${res && res.winner === m.away ? 'win' : ''}">${teamTag(m.away)}<b>${res ? res.as : ''}</b></div>${res && res.pens ? `<small>PK ${res.pens[0]}:${res.pens[1]}</small>` : ''}${m.stage === 'third' ? '<small>3·4위전</small>' : ''}</div>`;
+  }).join('')}</div>`).join('')}</div></div>`;
+}
+
+function drawAnimation() {
+  const T = S.tournament;
+  modal(`<h2 class="center">🎲 조 추첨 결과</h2><div class="draw-grid">${T.groups.map(g => `<div class="card"><h3>${g.name}조</h3>${g.members.map((c, i) => `<div class="draw-item" style="animation-delay:${(i * T.groups.length + T.groups.indexOf(g)) * 0.25}s">${teamTag(c)}</div>`).join('')}</div>`).join('')}</div>`);
+}
+
+// ----- 중계 -----
+function renderLive() {
+  const list = Object.values(runners).sort((a, b) => a.id < b.id ? -1 : 1);
+  if (!viewId || !runners[viewId]) viewId = list.length ? list[list.length - 1].id : null;
+  renderLiveList();
+  setupRenderer();
+}
+function renderLiveList() {
+  const el = $('#live-list'); if (!el) return;
+  const list = Object.values(runners).sort((a, b) => a.id < b.id ? -1 : 1);
+  el.innerHTML = list.length ? list.map(r => {
+    const s = r.summary();
+    return `<div class="lm ${r.id === viewId ? 'on' : ''} ${r.done ? 'done' : ''}" data-id="${r.id}">
+      <div class="small muted">${esc(r.label)} ${r.done ? '· 종료' : '· ' + fmtClock(s.clock)}</div>
+      <div><span class="swatch" style="background:${s.colors[0]}"></span>${esc(s.names[0])} <b>${s.score[0]} : ${s.score[1]}</b> ${esc(s.names[1])}<span class="swatch" style="background:${s.colors[1]}"></span>${s.pen ? ` <small>(PK ${s.pen[0]}:${s.pen[1]})</small>` : ''}</div></div>`;
+  }).join('') : '<p class="muted">진행 중인 경기가 없습니다. [대회] 탭에서 라운드를 시작하세요.</p>';
+  $$('#live-list .lm').forEach(d => d.onclick = () => { viewId = d.dataset.id; setupRenderer(true); renderLiveList(); });
+}
+let lastEvLen = -1, lastViewForEv = null, bannerUntil = 0;
+function setupRenderer(force) {
+  const cv = $('#gm-pitch'); if (!cv) return;
+  if (!renderer) renderer = new PitchRenderer(cv, { orient: 'landscape', showNames: true });
+  const r = runners[viewId];
+  if (r && (force || renderer._mid !== r.id)) {
+    renderer._mid = r.id;
+    const names = {};
+    for (const [side, t] of r.info.teams.entries()) for (const p of t.players) names[side + ':' + p.id] = { name: p.name, number: p.number };
+    renderer.setTeams(r.match.teams.map(t => ({ color: t.color, color2: t.color2, gk: '#212121' })), names);
+    lastEvLen = -1;
+  }
+}
+function gmFrame() {
+  requestAnimationFrame(gmFrame);
+  if (!$('#panel-live').classList.contains('on')) return;
+  const r = runners[viewId];
+  if (!renderer) return;
+  if (!r) { renderer.draw(null); $('#gm-score').innerHTML = ''; return; }
+  setupRenderer();
+  const m = r.match;
+  const names = renderer.names;
+  for (const side of [0, 1]) for (const p of m.onPitch(side)) { const k = side + ':' + p.id; if (names[k]) names[k].gk = p.pos === 'GK'; }
+  const f = m.frame();
+  renderer.draw(toPos(f), f.d);
+  const sp = r.speed(performance.now());
+  $('#gm-score').innerHTML = `
+    <div class="sb-team" style="--c:${m.teams[0].color};--c2:${contrast(m.teams[0].color)}">${esc(m.teams[0].name)}</div>
+    <div class="sb-score">${m.teams[0].score} : ${m.teams[1].score}${m.pens ? `<small>PK ${m.pens.score[0]}:${m.pens.score[1]}</small>` : ''}</div>
+    <div class="sb-team" style="--c:${m.teams[1].color};--c2:${contrast(m.teams[1].color)}">${esc(m.teams[1].name)}</div>
+    <div class="sb-clock">${periodLabel(m.period, m.state)} ${m.state === 'play' ? fmtClock(m.clockSec()) : ''} ${sp > 15 && m.state === 'play' ? '<span class="ff">⏩</span>' : ''}${r.htUntil ? ` · 후반까지 ${Math.max(0, Math.ceil((r.htUntil - performance.now()) / 1000))}초` : ''}</div>`;
+  if (lastEvLen !== m.events.length || lastViewForEv !== viewId) {
+    lastEvLen = m.events.length; lastViewForEv = viewId;
+    const evs = m.events.slice(-40).reverse();
+    $('#gm-feed').innerHTML = evs.map(e => `<div class="ev ev-${e.type} ${e.big ? 'big' : ''} ${e.cancelled ? 'cancelled' : ''}"><span class="min">${e.min}</span>${e.side >= 0 ? `<span class="swatch" style="background:${m.teams[e.side].color}"></span>` : ''}${esc(e.text)}</div>`).join('');
+    const last = m.events[m.events.length - 1];
+    if (last && last.big && (last.type === 'goal' || last.type === 'red' || last.type === 'var' || last.type === 'hidden' || last.type === 'wrongcall' || last.type === 'fulltime')) {
+      const b = $('#gm-banner'); b.innerHTML = last.type === 'goal' ? `⚽ GOAL!<div class="sub">${esc(last.text.replace(/^⚽ 골!!! /, ''))}</div>` : esc(last.text.length > 60 ? last.text.slice(0, 60) + '…' : last.text); b.className = 'banner show ' + last.type; bannerUntil = performance.now() + 3200;
+    }
+    // 통계
+    const st = m.stats();
+    const row = (l, a, b) => `<div class="strow"><span>${a}</span><label>${l}</label><span>${b}</span><div class="bar"><i style="width:${(Number(a) + Number(b)) ? Number(a) / (Number(a) + Number(b)) * 100 : 50}%;background:${m.teams[0].color}"></i></div></div>`;
+    $('#gm-stats').innerHTML = row('점유율 %', st[0].poss, st[1].poss) + row('슈팅', st[0].shots, st[1].shots) + row('유효슈팅', st[0].sot, st[1].sot) + row('패스 성공률 %', Math.round(st[0].passOk / Math.max(1, st[0].passes) * 100), Math.round(st[1].passOk / Math.max(1, st[1].passes) * 100)) + row('코너킥', st[0].corners, st[1].corners) + row('파울', st[0].fouls, st[1].fouls) + row('경고', st[0].yc, st[1].yc) + row('퇴장', st[0].rc, st[1].rc) + row('오프사이드', st[0].offsides, st[1].offsides)
+      + `<div class="tac-sum"><div><b>${esc(m.teams[0].name)}</b> ${esc(tacticSummary({ formation: m.teams[0].formation, tactic: m.teams[0].tactic }))}</div><div><b>${esc(m.teams[1].name)}</b> ${esc(tacticSummary({ formation: m.teams[1].formation, tactic: m.teams[1].tactic }))}</div></div>`;
+  }
+  if (bannerUntil && performance.now() > bannerUntil) { $('#gm-banner').className = 'banner'; bannerUntil = 0; }
+}
+
+// ---------------------------------------------------------------- 모달 / QR
+function modal(html, after) {
+  $('#modal-body').innerHTML = html; $('#modal').classList.add('show');
+  if (after) after();
+}
+function closeModal() { $('#modal').classList.remove('show'); }
+function drawQR(el, text, cell) {
+  if (!el || !window.qrcode) return;
+  const q = window.qrcode(0, 'M'); q.addData(text); q.make();
+  el.innerHTML = q.createSvgTag({ cellSize: cell, margin: 2, scalable: true });
+}
+
+function renderAll() {
+  renderTop(); renderParticipants(); renderRoster(); renderTournament(); renderLive();
+}
+
+// ---------------------------------------------------------------- 시작
+window.addEventListener('DOMContentLoaded', () => {
+  $$('.gm-tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+  $('#modal').onclick = e => { if (e.target.id === 'modal' || e.target.classList.contains('mclose')) closeModal(); };
+  $('#btn-full').onclick = () => { const el = $('#live-main'); if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen && el.requestFullscreen(); setTimeout(() => renderer && renderer.resize(), 200); };
+  $('#btn-pause').onclick = () => { paused = !paused; $('#btn-pause').textContent = paused ? '▶ 재개' : '⏸ 일시정지'; };
+  $('#btn-speed').onclick = () => { speedMul = speedMul === 1 ? 2 : speedMul === 2 ? 0.5 : 1; $('#btn-speed').textContent = `속도 x${speedMul}`; };
+  $('#btn-skipht').onclick = () => { const r = runners[viewId]; if (r && r.htUntil) r.htUntil = performance.now(); };
+  window.addEventListener('resize', () => renderer && renderer.resize());
+  document.addEventListener('fullscreenchange', () => setTimeout(() => renderer && renderer.resize(), 100));
+  startNet();
+  renderAll();
+  setTab(S.tournament ? 'tournament' : 'people');
+  requestAnimationFrame(gmFrame);
+  setInterval(() => { renderTop(); broadcastLive(); }, 3000);
+  setInterval(() => { if ($('#panel-tournament').classList.contains('on')) renderTournament(); if ($('#panel-people').classList.contains('on')) { const a = document.activeElement; if (!a || a.tagName !== 'TEXTAREA') renderParticipants(); } }, 4000);
+  // 테스트용 핸들
+  window.__gm = { S, runners, startRound, aiParticipant, persist, renderAll, speed: v => { speedMul = v; }, advance: () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); } };
+});
+
+function broadcastLive() {
+  const live = Object.values(runners).filter(r => !r.done).map(r => r.summary());
+  for (const cid of S.order) if (!S.participants[cid].ai && net && net.connected(cid)) send(cid, { t: 'live', live });
+}

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GM 콘솔 · Football Manager BK</title>
+<link rel="stylesheet" href="css/style.css">
+<script src="vendor/peerjs.min.js"></script>
+<script src="vendor/mqtt.min.js"></script>
+<script src="vendor/qrcode.js"></script>
+</head>
+<body class="gm">
+<header class="gm-top">
+  <div class="logo">⚽ Football Manager <b>BK</b> <span class="tag">GM</span></div>
+  <nav>
+    <button class="gm-tab" data-tab="people">👥 참가자</button>
+    <button class="gm-tab" data-tab="roster">📋 선수 명단</button>
+    <button class="gm-tab" data-tab="tournament">🏆 대회</button>
+    <button class="gm-tab" data-tab="live">📺 중계</button>
+  </nav>
+  <div id="top-info" class="top-info"></div>
+</header>
+
+<main>
+  <section id="panel-people" class="gm-panel"><div id="participants"></div></section>
+  <section id="panel-roster" class="gm-panel"><div id="roster"></div></section>
+  <section id="panel-tournament" class="gm-panel"><div id="tournament"></div></section>
+  <section id="panel-live" class="gm-panel live-panel">
+    <div id="live-main" class="live-main">
+      <div id="gm-score" class="scoreboard"></div>
+      <div class="pitch-wrap"><canvas id="gm-pitch"></canvas><div id="gm-banner" class="banner"></div></div>
+      <div class="live-bottom">
+        <div id="gm-feed" class="feed"></div>
+        <div id="gm-stats" class="stats"></div>
+      </div>
+    </div>
+    <aside class="live-side">
+      <div class="row gap wrap">
+        <button id="btn-full" class="sm">⛶ 전체화면</button>
+        <button id="btn-pause" class="sm">⏸ 일시정지</button>
+        <button id="btn-speed" class="sm">속도 x1</button>
+        <button id="btn-skipht" class="sm">하프타임 건너뛰기</button>
+      </div>
+      <h4>경기 목록</h4>
+      <div id="live-list"></div>
+    </aside>
+  </section>
+</main>
+
+<div id="modal" class="modal"><div class="modal-box"><button class="mclose">✕</button><div id="modal-body"></div></div></div>
+<script type="module" src="js/gm.js"></script>
+</body>
+</html>

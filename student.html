@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1f14">
+<title>Football Manager BK</title>
+<link rel="stylesheet" href="css/style.css">
+<script src="vendor/peerjs.min.js"></script>
+<script src="vendor/mqtt.min.js"></script>
+</head>
+<body class="st">
+
+<!-- 입장 -->
+<section id="join" class="screen on">
+  <div class="join-box">
+    <div class="logo big">⚽ Football Manager <b>BK</b></div>
+    <p class="muted">우리 동아리 전술 대결</p>
+    <label>방 코드<input id="j-room" maxlength="4" autocapitalize="characters" placeholder="예: K7Q2"></label>
+    <label>내 이름<input id="j-name" maxlength="12" placeholder="이름"></label>
+    <label>팀 이름<input id="j-team" maxlength="14" placeholder="예: 번개 FC"></label>
+    <div class="lbl">팀 색상</div>
+    <div id="j-colors" class="colors"></div>
+    <button id="j-go" class="primary big full">입장하기</button>
+    <button id="j-offline" class="link">인터넷이 안 돼요 (오프라인으로 전술 짜기)</button>
+  </div>
+</section>
+
+<!-- 메인 -->
+<section id="main" class="screen">
+  <header class="st-top">
+    <div class="st-team"><span id="m-swatch" class="swatch"></span><b id="m-team"></b><span id="m-name" class="muted small"></span></div>
+    <div id="m-conn" class="conn">연결 중…</div>
+  </header>
+  <div id="m-next" class="next-banner"></div>
+  <div class="st-body">
+    <div id="tab-lineup" class="st-tab on"></div>
+    <div id="tab-tactic" class="st-tab"></div>
+    <div id="tab-squad" class="st-tab"></div>
+    <div id="tab-cup" class="st-tab"></div>
+  </div>
+  <div id="m-save" class="save-bar"></div>
+  <nav class="st-nav">
+    <button data-tab="lineup" class="on">🧩<span>라인업</span></button>
+    <button data-tab="tactic">🧠<span>전술</span></button>
+    <button data-tab="squad">👕<span>선수단</span></button>
+    <button data-tab="cup">🏆<span>대회</span></button>
+  </nav>
+</section>
+
+<!-- 경기 -->
+<section id="match" class="screen">
+  <div id="x-score" class="x-score"></div>
+  <div class="x-pitch"><canvas id="x-canvas"></canvas><div id="x-banner" class="banner"></div><div id="x-ff" class="ff-badge">⏩ 빨리감기</div></div>
+  <div id="x-ticker" class="ticker"></div>
+  <div id="x-controls" class="x-controls">
+    <div class="x-tabs">
+      <button data-x="status" class="on">선수 상태</button><button data-x="subs">교체</button><button data-x="tactic">전술</button><button data-x="card">히든카드</button>
+    </div>
+    <div id="x-panel" class="x-panel"></div>
+  </div>
+  <div id="x-spec" class="x-spec"></div>
+  <div id="x-ht" class="overlay"></div>
+  <div id="x-end" class="overlay"></div>
+</section>
+
+<div id="sheet" class="sheet"><div class="sheet-box"><div class="sheet-handle"></div><div id="sheet-body"></div></div></div>
+<script type="module" src="js/student.js"></script>
+</body>
+</html>
