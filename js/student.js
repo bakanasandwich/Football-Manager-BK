@@ -1,10 +1,10 @@
 // ===== Football Manager BK : 학생(감독) 화면 =====
 import { DEFAULT_ROSTER } from './roster.js';
-import { FORMATIONS, TACTIC_OPTIONS, TACTIC_HELP, TEAM_COLORS, HIDDEN_CARDS, positionFit, fitLabel, POS_LABEL, ATTR_LABEL } from './data.js';
-import { posRating } from './engine.js';
+import { FORMATIONS, TACTIC_OPTIONS, TACTIC_GROUPS, STYLES, STYLE_KEYS, COUNTER_TIPS, TEAM_COLORS, HIDDEN_CARDS, positionFit, fitLabel, POS_LABEL, applyStyle, styleWeak, posFromSpot, validSlots, shapeLabel, slotsOf } from './data.js';
+import { posRating, autoLineup } from './engine.js';
 import { ClientNet, randomId, encodeCode } from './net.js';
 import { PitchRenderer, FrameBuffer, fmtClock, periodLabel } from './render.js';
-import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, tacticSummary, gradeBadge } from './common.js';
+import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, tacticSummary, formationLabel, styleName, edgeText } from './common.js';
 
 const KEY = 'fmbk-st-v1';
 const qs = new URLSearchParams(location.search);
@@ -77,7 +77,7 @@ function onMessage(m) {
     case 'match': openMatch(m); break;
     case 'f': if (M && M.mid === m.mid) onFrame(m); break;
     case 'd': if (M && M.mid === m.mid) { if (m.detail) M.detail = m.detail; if (m.stats) M.stats = m.stats; if (xTab !== 'tactic' || !M.detail) renderXPanel(); } break;
-    case 'ht': if (M && M.mid === m.mid) showHT(m.until, m.et); break;
+    case 'ht': if (M && M.mid === m.mid) { M.ana = m.ana || null; M.htUntil = m.until; showHT(m.until, m.et); } break;
     case 'cmdres': toast(m.msg || (m.ok ? '적용!' : '실패')); if (m.ok && m.kind === 'sub') { M.subOut = null; } renderXPanel(); break;
     case 'end': if (M && M.mid === m.mid) showEnd(m); break;
   }
@@ -136,24 +136,43 @@ function renderSaveBar() {
 }
 
 // ----- 라인업 -----
+let editMode = false;
+function curSlots() { return slotsOf(setup); }
 function slotXY(s) {
   if (s.pos === 'GK') return { left: 50, top: 91 };
   return { left: 6 + s.v / 68 * 88, top: 80 - s.du / 40 * 66 };
 }
+function xyToSlot(left, top) {
+  const v = Math.max(1, Math.min(67, (left - 6) / 88 * 68));
+  const du = Math.max(0, Math.min(40, (80 - top) / 66 * 40));
+  return { du: Math.round(du * 10) / 10, v: Math.round(v * 10) / 10 };
+}
 function renderLineup() {
-  const slots = FORMATIONS[setup.formation];
+  const slots = curSlots();
   const chips = slots.map((s, i) => {
     const p = R(setup.lineup[i]);
     const f = p ? positionFit(p, s.pos) : 0, fl = fitLabel(f);
     const { left, top } = slotXY(s);
-    return `<button class="chip ${fl.c}" data-slot="${i}" style="left:${left}%;top:${top}%">
+    return `<button class="chip ${fl.c} ${editMode && s.pos !== 'GK' ? 'drag' : ''}" data-slot="${i}" style="left:${left}%;top:${top}%">
       <span class="cpos">${s.pos}</span><span class="cname">${p ? esc(p.name) : '비어있음'}</span>${p && p.id === setup.captain ? '<span class="cap">C</span>' : ''}</button>`;
   }).join('');
+  const zones = editMode ? `
+    <div class="zone z-fw" style="top:14%;height:23.1%"><span>FW 공격</span></div>
+    <div class="zone z-mf" style="top:37.1%;height:29.7%"><span>MF 미드필드</span></div>
+    <div class="zone z-df" style="top:66.8%;height:15.2%"><span>DF 수비</span></div>
+    <div class="zone z-gk" style="top:84%;height:16%"><span>GK</span></div>` : '';
   const bench = setup.bench.map(id => { const p = R(id); return `<button class="bchip" data-bench="${id}"><b>${esc(p.name)}</b><span>${(p.positions || []).join('·')}</span></button>`; }).join('');
   const opt = (sel) => `<option value="">자동</option>` + setup.lineup.map(id => { const p = R(id); return p ? `<option value="${p.id}" ${sel === p.id ? 'selected' : ''}>${esc(p.name)}</option>` : ''; }).join('');
+  const isCustom = setup.formation === '커스텀';
+  const shape = shapeLabel(slots).split('-').map(Number);
+  const warn = shape[0] === 0 ? '⚠️ 수비수가 한 명도 없어요! 괜찮을까요?' : shape[2] === 0 ? '⚠️ 공격수가 없어요 (제로톱).' : shape[0] >= 6 ? '⚠️ 수비수가 아주 많아요.' : '';
   $('#tab-lineup').innerHTML = `
-    <div class="forms">${Object.keys(FORMATIONS).map(f => `<button class="fbtn ${f === setup.formation ? 'on' : ''}" data-f="${f}">${f}</button>`).join('')}</div>
-    <div class="lpitch"><div class="lp-lines"></div>${chips}</div>
+    <div class="forms">${['커스텀', ...Object.keys(FORMATIONS)].map(f => `<button class="fbtn ${f === setup.formation ? 'on' : ''}" data-f="${f}">${f === '커스텀' ? '✏️ 커스텀' : f}</button>`).join('')}</div>
+    <div class="row between edit-bar"><b>${esc(formationLabel(setup))}</b>
+      <button id="b-edit" class="sm ${editMode ? 'primary' : ''}">${editMode ? '✅ 편집 완료' : '✏️ 포메이션 직접 편집'}</button></div>
+    ${editMode ? '<p class="small hint">선수를 끌어서 원하는 자리에 놓으세요. 놓은 구역과 위치에 따라 포지션(CB·CM·LW…)이 자동으로 정해져요. 탭하면 선수 교체.</p>' : ''}
+    ${warn && (isCustom || editMode) ? `<p class="small warn">${warn}</p>` : ''}
+    <div class="lpitch ${editMode ? 'editing' : ''}"><div class="lp-lines"></div>${zones}${chips}</div>
     <p class="muted small center">선수를 눌러 바꿀 수 있어요 · <span class="fit-great">최적</span> <span class="fit-good">양호</span> <span class="fit-ok">어색</span> <span class="fit-bad">부적합</span></p>
     <h4>벤치 (교체 선수 7명)</h4><div class="bench">${bench}</div>
     <h4>주장 · 전담 키커</h4>
@@ -163,20 +182,62 @@ function renderLineup() {
       <label>프리킥 <select data-k="fk">${opt(setup.fk)}</select></label>
       <label>코너킥 <select data-k="corner">${opt(setup.corner)}</select></label>
     </div>
-    <button id="b-auto" class="sm mt">🪄 자동 배치 (추천 라인업)</button>`;
+    <button id="b-auto" class="sm mt">🪄 자동 배치 (이 포메이션에 맞는 추천 선수)</button>`;
   $$('#tab-lineup .fbtn').forEach(b => b.onclick = () => {
-    setup.formation = b.dataset.f;
+    const f = b.dataset.f;
+    if (f === '커스텀') { toCustom(); editMode = true; }
+    else { setup.formation = f; editMode = false; }
     setup = sanitizeSetup(setup, roster);
     renderLineup(); changed();
   });
-  $$('#tab-lineup .chip').forEach(b => b.onclick = () => pickPlayer(+b.dataset.slot));
+  $('#b-edit').onclick = () => { if (!editMode) toCustom(); editMode = !editMode; renderLineup(); };
+  $$('#tab-lineup .chip').forEach(b => bindChip(b));
   $$('#tab-lineup .bchip').forEach(b => b.onclick = () => showPlayer(b.dataset.bench));
   $$('#tab-lineup .takers select').forEach(s => s.onchange = () => { setup[s.dataset.k] = s.value || null; changed(); renderLineup(); });
-  $('#b-auto').onclick = () => { setup = { ...sanitizeSetup({ formation: setup.formation, tactic: setup.tactic }, roster) }; renderLineup(); changed(); toast('추천 라인업으로 배치했어요'); };
+  $('#b-auto').onclick = () => {
+    const { lineup, bench } = autoLineup(roster, curSlots());
+    setup.lineup = lineup; setup.bench = bench; setup = sanitizeSetup(setup, roster);
+    renderLineup(); changed(); toast('추천 선수로 배치했어요');
+  };
+}
+function toCustom() {
+  if (setup.formation === '커스텀' && validSlots(setup.slots)) return;
+  setup.slots = curSlots().map(s => ({ pos: s.pos, du: s.du, v: s.v }));
+  setup.formation = '커스텀';
+}
+function bindChip(b) {
+  const i = +b.dataset.slot;
+  const slot = curSlots()[i];
+  if (!editMode || slot.pos === 'GK') { b.onclick = () => pickPlayer(i); return; }
+  const pitch = $('#tab-lineup .lpitch');
+  let sx = 0, sy = 0, moved = false, dragging = false;
+  b.onpointerdown = e => { dragging = true; moved = false; sx = e.clientX; sy = e.clientY; b.setPointerCapture(e.pointerId); e.preventDefault(); };
+  b.onpointermove = e => {
+    if (!dragging) return;
+    if (Math.abs(e.clientX - sx) + Math.abs(e.clientY - sy) > 6) moved = true;
+    if (!moved) return;
+    const r = pitch.getBoundingClientRect();
+    const left = Math.max(4, Math.min(96, (e.clientX - r.left) / r.width * 100));
+    const top = Math.max(14, Math.min(80, (e.clientY - r.top) / r.height * 100));
+    b.style.left = left + '%'; b.style.top = top + '%';
+    const sp = xyToSlot(left, top);
+    const pos = posFromSpot(sp.du, sp.v);
+    b.querySelector('.cpos').textContent = pos;
+    const p = R(setup.lineup[i]);
+    b.className = `chip drag dragging ${p ? fitLabel(positionFit(p, pos)).c : ''}`;
+    b._sp = { ...sp, pos };
+  };
+  b.onpointerup = () => {
+    if (!dragging) return; dragging = false;
+    if (!moved) { pickPlayer(i); return; }
+    if (b._sp) { setup.slots[i] = b._sp; changed(); }
+    renderLineup();
+  };
 }
 
 function pickPlayer(slot) {
-  const pos = FORMATIONS[setup.formation][slot].pos;
+  const slots = curSlots();
+  const pos = slots[slot].pos;
   const cur = setup.lineup[slot];
   const list = roster.slice().sort((a, b) => positionFit(b, pos) * posRating(b, pos) - positionFit(a, pos) * posRating(a, pos));
   openSheet(`<h3>${pos} <small class="muted">${POS_LABEL[pos]}</small></h3>
@@ -186,7 +247,7 @@ function pickPlayer(slot) {
       return `<button class="pl ${p.id === cur ? 'on' : ''}" data-id="${p.id}">
         <span class="pnum">${esc(p.number)}</span><b>${esc(p.name)}</b><span class="pos">${(p.positions || []).join('·')}</span>
         <span class="${f.c} fitl">${f.t}</span><span class="rt">${posRating(p, pos).toFixed(1)}</span>
-        <span class="small muted">${where >= 0 ? (p.id === cur ? '현재' : '선발 ' + FORMATIONS[setup.formation][where].pos) : '벤치'}</span></button>`;
+        <span class="small muted">${where >= 0 ? (p.id === cur ? '현재' : '선발 ' + slots[where].pos) : '벤치'}</span></button>`;
     }).join('')}</div>`);
   $$('#sheet .pl').forEach(b => b.onclick = () => {
     const id = b.dataset.id;
@@ -198,17 +259,52 @@ function pickPlayer(slot) {
   });
 }
 
-// ----- 전술 -----
+// ----- 전술 (경기 전·경기 중 공용 편집기) -----
+function styleCardsHTML(t) {
+  return `<div class="styles">${STYLE_KEYS.map(k => `<button class="stc ${t.style === k ? 'on' : ''}" data-style="${k}"><b>${STYLES[k].name}</b></button>`).join('')}</div>
+    <div class="style-desc"><b>${esc(STYLES[t.style].name)}</b> <button class="info" data-info="style">ⓘ</button><p class="small">${esc(STYLES[t.style].desc)}</p>
+    ${styleStrongWeak(t.style)}</div>`;
+}
+function styleStrongWeak(k) {
+  const s = STYLES[k].strong.map(styleName), w = styleWeak(k).map(styleName);
+  if (!s.length && !w.length) return '<p class="small muted">상성: 특별한 강점·약점 없음</p>';
+  return `<p class="small">💪 강함: ${s.join(', ') || '-'} &nbsp; 😰 약함: ${w.join(', ') || '-'}</p>`;
+}
+function tacticEditorHTML(t, compact) {
+  const groups = TACTIC_GROUPS.map(g => `<h4 class="tg">${g.label}</h4>` + Object.entries(TACTIC_OPTIONS).filter(([, o]) => o.group === g.key).map(([k, o]) => {
+    const sel = o.opts.find(x => x[0] === t[k]) || o.opts[0];
+    return `<div class="topt ${compact ? 'mini' : ''}"><div class="row between"><b>${o.label}</b><button class="info" data-info="${k}">ⓘ</button></div>
+      <div class="seg ${o.opts.length > 4 ? 'many' : ''}">${o.opts.map(([v, l]) => `<button data-k="${k}" data-v="${v}" class="${t[k] === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${compact ? '' : `<p class="muted small">${esc(sel[2])}</p>`}</div>`;
+  }).join('')).join('');
+  return `<h4 class="tg">📋 전술 유형</h4>${styleCardsHTML(t)}${groups}`;
+}
+function infoSheet(k) {
+  if (k === 'style') {
+    openSheet(`<h3>전술 유형</h3><p class="small muted">유형을 고르면 아래 세부 전술이 그 유형의 추천값으로 바뀌어요. 그다음 자유롭게 고칠 수 있어요. 유형끼리는 가위바위보 같은 상성이 있어요!</p>` +
+      STYLE_KEYS.map(s => `<div class="card"><b>${STYLES[s].name}</b><p class="small">${esc(STYLES[s].desc)}</p>${styleStrongWeak(s)}</div>`).join(''));
+    return;
+  }
+  const o = TACTIC_OPTIONS[k];
+  const tips = COUNTER_TIPS.filter(c => k in (c.if || {}) || k in (c.beat || {}) || k in (c.weak || {}));
+  openSheet(`<h3>${o.label}</h3><p class="small">${esc(o.help)}</p>` +
+    o.opts.map(([, l, d]) => `<div class="card"><b>${l}</b><p class="small">${esc(d)}</p></div>`).join('') +
+    (tips.length ? `<h4>⚔️ 관련 상성</h4><ul class="small">${tips.map(c => `<li>${esc(c.text)}</li>`).join('')}</ul>` : ''));
+}
+function bindTacticEditor(root, getT, onChange) {
+  $$('.stc', root).forEach(b => b.onclick = () => {
+    const k = b.dataset.style;
+    const t = applyStyle(k);
+    onChange(t, true);
+    toast(`'${styleName(k)}' 추천 세부 전술로 바뀌었어요. 자유롭게 고쳐도 돼요!`);
+  });
+  $$('.seg button', root).forEach(b => b.onclick = () => { const t = { ...getT(), [b.dataset.k]: b.dataset.v }; onChange(t, false, b.dataset.k); });
+  $$('.info', root).forEach(b => b.onclick = () => infoSheet(b.dataset.info));
+}
 function renderTactic() {
-  const t = setup.tactic;
-  $('#tab-tactic').innerHTML = `<h3>팀 전술</h3>` + Object.entries(TACTIC_OPTIONS).map(([k, o]) => `
-    <div class="topt"><div class="row between"><b>${o.label}</b></div>
-      <div class="seg">${o.opts.map(([v, l]) => `<button data-k="${k}" data-v="${v}" class="${t[k] === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <p class="muted small">${TACTIC_HELP[k]}</p></div>`).join('') +
-    `<div class="card tip"><b>💡 전술 상성 힌트</b><ul class="small">
-      <li>전방 압박 ↔ 롱볼과 역습에 약해요</li><li>높은 수비라인 ↔ 빠른 공격수의 침투에 약해요</li>
-      <li>내려서기 ↔ 측면 크로스에 약해요</li><li>공격적 성향 ↔ 상대의 역습에 약해요</li></ul></div>`;
-  $$('#tab-tactic .seg button').forEach(b => b.onclick = () => { setup.tactic[b.dataset.k] = b.dataset.v; renderTactic(); changed(); });
+  const root = $('#tab-tactic');
+  root.innerHTML = `<h3>팀 전술</h3><p class="small muted">ⓘ를 누르면 설명과 상성을 볼 수 있어요. 하프타임에도 바꿀 수 있어요!</p>` + tacticEditorHTML(setup.tactic, false);
+  bindTacticEditor(root, () => setup.tactic, (t) => { setup.tactic = t; renderTactic(); changed(); });
 }
 
 // ----- 선수단 -----
@@ -318,7 +414,7 @@ function renderScore() {
     <div class="xs-t ${M.side === 0 ? 'mine' : ''}"><span class="swatch" style="background:${t[0].color};border-color:${t[0].color2}"></span>${esc(t[0].name)}</div>
     <div class="xs-s">${f.s[0]} : ${f.s[1]}${f.pen ? `<small>PK ${f.pen.s[0]}:${f.pen.s[1]}</small>` : ''}</div>
     <div class="xs-t ${M.side === 1 ? 'mine' : ''}">${esc(t[1].name)}<span class="swatch" style="background:${t[1].color};border-color:${t[1].color2}"></span></div>
-    <div class="xs-c">${esc(M.label)} · ${periodLabel(f.pd, f.st)} ${f.st === 'play' ? fmtClock(f.c) : ''}</div>`;
+    <div class="xs-c">${esc(M.label)} · ${periodLabel(f.pd, f.st)} ${f.st === 'play' ? fmtClock(f.c) : ''}${M.htUntil && M.htUntil > Date.now() ? ` · <b class="warn">재개까지 ${Math.ceil((M.htUntil - Date.now()) / 1000)}초</b>` : ''}</div>`;
   $('#x-ff').classList.toggle('show', !!M.ff && f.st === 'play');
 }
 function renderTicker() {
@@ -348,11 +444,12 @@ function renderXPanel() {
     $$('#x-panel [data-out]').forEach(b => b.onclick = () => { M.subOut = b.dataset.out; renderXPanel(); });
     $$('#x-panel [data-in]').forEach(b => b.onclick = () => { send({ t: 'cmd', mid: M.mid, cmd: { type: 'sub', out: M.subOut, in: b.dataset.in } }); });
   } else if (xTab === 'tactic') {
-    const t = d.tactic;
-    el.innerHTML = `<div class="row gap wrap"><label>포메이션 <select id="xf">${Object.keys(FORMATIONS).map(f => `<option ${f === d.formation ? 'selected' : ''}>${f}</option>`).join('')}</select></label></div>` +
-      Object.entries(TACTIC_OPTIONS).map(([k, o]) => `<div class="topt mini"><b>${o.label}</b><div class="seg">${o.opts.map(([v, l]) => `<button data-k="${k}" data-v="${v}" class="${t[k] === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>`).join('');
-    $('#xf').onchange = e => send({ t: 'cmd', mid: M.mid, cmd: { type: 'formation', formation: e.target.value } });
-    $$('#x-panel .seg button').forEach(b => b.onclick = () => { send({ t: 'cmd', mid: M.mid, cmd: { type: 'tactic', tactic: { [b.dataset.k]: b.dataset.v } } }); d.tactic[b.dataset.k] = b.dataset.v; renderXPanel(); });
+    const sc = el.scrollTop;
+    const forms = [...(validSlots(setup.slots) ? ['커스텀'] : []), ...Object.keys(FORMATIONS)];
+    el.innerHTML = `<div class="row gap wrap"><label>포메이션 <select id="xf">${forms.map(f => `<option value="${f}" ${f === d.formation ? 'selected' : ''}>${f === '커스텀' ? '내 커스텀 ' + shapeLabel(setup.slots) : f}</option>`).join('')}</select></label></div>` + tacticEditorHTML(d.tactic, true);
+    el.scrollTop = sc;
+    $('#xf').onchange = e => { const f = e.target.value; send({ t: 'cmd', mid: M.mid, cmd: { type: 'formation', formation: f, slots: f === '커스텀' ? setup.slots : undefined } }); };
+    bindTacticEditor(el, () => d.tactic, (nt) => { send({ t: 'cmd', mid: M.mid, cmd: { type: 'tactic', tactic: nt } }); d.tactic = nt; renderXPanel(); });
   } else if (xTab === 'card') {
     if (d.hiddenUsed) { el.innerHTML = '<p class="center">🃏 이번 경기의 히든카드를 이미 사용했어요.</p>'; return; }
     el.innerHTML = `<p class="small">🃏 <b>명장병 히든카드</b> — 경기당 딱 한 번! 결정적인 순간에 쓰세요.</p>` + Object.entries(HIDDEN_CARDS).map(([k, c]) => `
@@ -382,14 +479,35 @@ function renderSpec() {
 function showHT(until, et) {
   const el = $('#x-ht');
   el.classList.add('show');
+  const draw = () => {
+    const f = M.fb.latest();
+    const A = M.ana;
+    let ana = '';
+    if (A && M.side >= 0) {
+      const n = A.notes;
+      ana = `<div class="ana">
+        <div class="ana-edge ${n.edge > 0 ? 'good' : n.edge < 0 ? 'bad' : ''}">${edgeText(n.edge)}</div>
+        <p class="small">🔎 상대 전술 공개: <b>${esc(A.oppSummary)}</b></p>
+        ${n.good.length ? `<p class="small good">👍 ${n.good.map(esc).join('<br>👍 ')}</p>` : ''}
+        ${n.bad.length ? `<p class="small bad">⚠️ ${n.bad.map(esc).join('<br>⚠️ ')}</p>` : ''}
+        ${n.advice.length ? `<div class="advice small"><b>💡 코치의 조언</b><br>${n.advice.map(esc).join('<br>')}</div>` : ''}
+        ${A.stats ? `<p class="small muted">전반 기록 — 점유율 ${A.stats[M.side].poss}% · 슈팅 ${A.stats[M.side].shots}(${A.stats[M.side].sot}) vs ${A.stats[1 - M.side].shots}(${A.stats[1 - M.side].sot})</p>` : ''}
+      </div>`;
+    }
+    el.innerHTML = `<div class="ht-box"><h2>${et ? '연장전 준비' : '하프타임'}</h2><div class="ht-score">${f ? f.s[0] + ' : ' + f.s[1] : ''}</div><div class="ht-count" id="ht-count"></div>
+      ${ana}
+      <p class="small">${M.side >= 0 ? '지금 전술·교체를 바꿀 수 있어요! (하프타임 교체는 교체 기회를 쓰지 않아요)' : '잠시 후 경기가 재개됩니다.'}</p>
+      ${M.side >= 0 ? '<div class="row gap center-row"><button id="ht-tac" class="primary">🧠 전술 변경</button><button id="ht-sub">🔁 교체</button></div>' : ''}</div>`;
+    const go = tab => { el.classList.remove('show'); xTab = tab; $$('.x-tabs button').forEach(x => x.classList.toggle('on', x.dataset.x === tab)); renderXPanel(); };
+    const a = $('#ht-tac'); if (a) a.onclick = () => go('tactic');
+    const b = $('#ht-sub'); if (b) b.onclick = () => go('subs');
+  };
+  draw();
   const tick = () => {
     const s = Math.max(0, Math.ceil((until - Date.now()) / 1000));
-    if (!M || s <= 0) { el.classList.remove('show'); clearInterval(showHT._t); return; }
-    const f = M.fb.latest();
-    el.innerHTML = `<div class="ht-box"><h2>${et ? '연장전 준비' : '하프타임'}</h2><div class="ht-score">${f ? f.s[0] + ' : ' + f.s[1] : ''}</div><div class="ht-count">${s}</div>
-      <p>${M.side >= 0 ? '지금 교체·전술 변경을 하세요! (하프타임 교체는 교체 기회를 쓰지 않아요)' : '잠시 후 경기가 재개됩니다.'}</p>
-      ${M.side >= 0 ? '<button id="ht-close" class="primary">교체/전술 열기</button>' : ''}</div>`;
-    const c = $('#ht-close'); if (c) c.onclick = () => { el.classList.remove('show'); xTab = 'subs'; $$('.x-tabs button').forEach(x => x.classList.toggle('on', x.dataset.x === 'subs')); renderXPanel(); };
+    if (!M || s <= 0) { el.classList.remove('show'); clearInterval(showHT._t); if (M) M.htUntil = 0; return; }
+    const c = $('#ht-count'); if (c) c.textContent = s;
+    renderScore();
   };
   clearInterval(showHT._t); showHT._t = setInterval(tick, 500); tick();
 }

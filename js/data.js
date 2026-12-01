@@ -103,52 +103,188 @@ export const HIDDEN_CARDS = {
 };
 
 // ===== 포메이션 =====
-// 좌표: u = 자기 골라인에서 앞으로의 깊이 기준값(수비라인 기준 상대 거리), v = 0(왼쪽 터치라인) ~ 68(오른쪽)
-// du 는 수비라인으로부터의 거리(m).  GK는 별도 처리.
+// du = 수비라인으로부터의 거리(m, 0~40), v = 0(왼쪽 터치라인) ~ 68(오른쪽). GK는 별도 처리.
+// 구역: GK / DF(du 0~8) / MF(du 8~26) / FW(du 26~40)
 const S = (pos, du, v) => ({ pos, du, v });
+const GK = S('GK', 0, 34);
+const B4 = [S('LB', 1, 9), S('CB', 0, 26), S('CB', 0, 42), S('RB', 1, 59)];
+const B3 = [S('CB', 0, 20), S('CB', 0, 34), S('CB', 0, 48)];
+const B5 = [S('LB', 3, 6), S('CB', 0, 20), S('CB', 0, 34), S('CB', 0, 48), S('RB', 3, 62)];
 export const FORMATIONS = {
-  '4-4-2': [S('GK', 0, 34), S('LB', 1, 9), S('CB', 0, 26), S('CB', 0, 42), S('RB', 1, 59), S('LM', 20, 10), S('CM', 17, 27), S('CM', 17, 41), S('RM', 20, 58), S('ST', 36, 27), S('ST', 36, 41)],
-  '4-3-3': [S('GK', 0, 34), S('LB', 1, 9), S('CB', 0, 26), S('CB', 0, 42), S('RB', 1, 59), S('CM', 17, 22), S('CDM', 10, 34), S('CM', 17, 46), S('LW', 33, 10), S('ST', 38, 34), S('RW', 33, 58)],
-  '4-2-3-1': [S('GK', 0, 34), S('LB', 1, 9), S('CB', 0, 26), S('CB', 0, 42), S('RB', 1, 59), S('CDM', 11, 27), S('CDM', 11, 41), S('LW', 28, 11), S('CAM', 26, 34), S('RW', 28, 57), S('ST', 38, 34)],
-  '4-1-4-1': [S('GK', 0, 34), S('LB', 1, 9), S('CB', 0, 26), S('CB', 0, 42), S('RB', 1, 59), S('CDM', 9, 34), S('LM', 21, 10), S('CM', 19, 27), S('CM', 19, 41), S('RM', 21, 58), S('ST', 37, 34)],
-  '4-4-2 다이아몬드': [S('GK', 0, 34), S('LB', 1, 9), S('CB', 0, 26), S('CB', 0, 42), S('RB', 1, 59), S('CDM', 9, 34), S('CM', 17, 20), S('CM', 17, 48), S('CAM', 25, 34), S('ST', 36, 27), S('ST', 36, 41)],
-  '3-5-2': [S('GK', 0, 34), S('CB', 0, 20), S('CB', 0, 34), S('CB', 0, 48), S('LM', 17, 7), S('CDM', 10, 34), S('CM', 18, 24), S('CM', 18, 44), S('RM', 17, 61), S('ST', 36, 27), S('ST', 36, 41)],
-  '3-4-3': [S('GK', 0, 34), S('CB', 0, 20), S('CB', 0, 34), S('CB', 0, 48), S('LM', 16, 8), S('CM', 15, 27), S('CM', 15, 41), S('RM', 16, 60), S('LW', 32, 13), S('ST', 37, 34), S('RW', 32, 55)],
-  '5-3-2': [S('GK', 0, 34), S('LB', 3, 6), S('CB', 0, 20), S('CB', 0, 34), S('CB', 0, 48), S('RB', 3, 62), S('CM', 15, 21), S('CDM', 11, 34), S('CM', 15, 47), S('ST', 34, 27), S('ST', 34, 41)],
-  '4-5-1': [S('GK', 0, 34), S('LB', 1, 9), S('CB', 0, 26), S('CB', 0, 42), S('RB', 1, 59), S('LM', 18, 9), S('CM', 15, 24), S('CDM', 11, 34), S('CM', 15, 44), S('RM', 18, 59), S('ST', 34, 34)],
+  '4-4-2': [GK, ...B4, S('LM', 20, 10), S('CM', 17, 27), S('CM', 17, 41), S('RM', 20, 58), S('ST', 36, 27), S('ST', 36, 41)],
+  '4-4-2 다이아몬드': [GK, ...B4, S('CDM', 9, 34), S('CM', 17, 20), S('CM', 17, 48), S('CAM', 25, 34), S('ST', 36, 27), S('ST', 36, 41)],
+  '4-4-1-1': [GK, ...B4, S('LM', 19, 10), S('CM', 16, 27), S('CM', 16, 41), S('RM', 19, 58), S('CAM', 28, 34), S('ST', 37, 34)],
+  '4-3-3': [GK, ...B4, S('CM', 17, 22), S('CDM', 10, 34), S('CM', 17, 46), S('LW', 33, 10), S('ST', 38, 34), S('RW', 33, 58)],
+  '4-3-3 공격형': [GK, ...B4, S('CDM', 11, 34), S('CAM', 23, 24), S('CAM', 23, 44), S('LW', 33, 10), S('ST', 38, 34), S('RW', 33, 58)],
+  '4-3-3 홀딩': [GK, ...B4, S('CDM', 10, 26), S('CDM', 10, 42), S('CM', 19, 34), S('LW', 33, 10), S('ST', 38, 34), S('RW', 33, 58)],
+  '4-2-3-1': [GK, ...B4, S('CDM', 11, 27), S('CDM', 11, 41), S('LW', 28, 11), S('CAM', 26, 34), S('RW', 28, 57), S('ST', 38, 34)],
+  '4-2-3-1 와이드': [GK, ...B4, S('CDM', 11, 27), S('CDM', 11, 41), S('LM', 22, 8), S('CAM', 26, 34), S('RM', 22, 60), S('ST', 38, 34)],
+  '4-1-4-1': [GK, ...B4, S('CDM', 9, 34), S('LM', 21, 10), S('CM', 19, 27), S('CM', 19, 41), S('RM', 21, 58), S('ST', 37, 34)],
+  '4-3-2-1 크리스마스트리': [GK, ...B4, S('CM', 15, 20), S('CDM', 11, 34), S('CM', 15, 48), S('CAM', 27, 26), S('CAM', 27, 42), S('ST', 38, 34)],
+  '4-2-2-2': [GK, ...B4, S('CDM', 11, 27), S('CDM', 11, 41), S('CAM', 25, 18), S('CAM', 25, 50), S('ST', 37, 27), S('ST', 37, 41)],
+  '4-2-4': [GK, ...B4, S('CM', 14, 27), S('CM', 14, 41), S('LW', 32, 9), S('ST', 37, 27), S('ST', 37, 41), S('RW', 32, 59)],
+  '4-5-1': [GK, ...B4, S('LM', 18, 9), S('CM', 15, 24), S('CDM', 11, 34), S('CM', 15, 44), S('RM', 18, 59), S('ST', 34, 34)],
+  '4-6-0 제로톱': [GK, ...B4, S('CDM', 11, 34), S('CM', 18, 22), S('CM', 18, 46), S('LW', 28, 10), S('CAM', 29, 34), S('RW', 28, 58)],
+  '3-5-2': [GK, ...B3, S('LM', 17, 7), S('CDM', 10, 34), S('CM', 18, 24), S('CM', 18, 44), S('RM', 17, 61), S('ST', 36, 27), S('ST', 36, 41)],
+  '3-4-3': [GK, ...B3, S('LM', 16, 8), S('CM', 15, 27), S('CM', 15, 41), S('RM', 16, 60), S('LW', 32, 13), S('ST', 37, 34), S('RW', 32, 55)],
+  '3-4-1-2': [GK, ...B3, S('LM', 16, 8), S('CM', 14, 27), S('CM', 14, 41), S('RM', 16, 60), S('CAM', 26, 34), S('ST', 37, 27), S('ST', 37, 41)],
+  '3-4-2-1': [GK, ...B3, S('LM', 16, 8), S('CM', 14, 27), S('CM', 14, 41), S('RM', 16, 60), S('CAM', 27, 24), S('CAM', 27, 44), S('ST', 38, 34)],
+  '3-1-4-2': [GK, ...B3, S('CDM', 9, 34), S('LM', 18, 8), S('CM', 18, 26), S('CM', 18, 42), S('RM', 18, 60), S('ST', 36, 27), S('ST', 36, 41)],
+  '5-3-2': [GK, ...B5, S('CM', 15, 21), S('CDM', 11, 34), S('CM', 15, 47), S('ST', 34, 27), S('ST', 34, 41)],
+  '5-4-1': [GK, ...B5, S('LM', 16, 10), S('CM', 14, 27), S('CM', 14, 41), S('RM', 16, 58), S('ST', 33, 34)],
+  '5-2-3': [GK, ...B5, S('CM', 14, 27), S('CM', 14, 41), S('LW', 31, 12), S('ST', 36, 34), S('RW', 31, 56)],
+  '2-3-5 피라미드 (옛날 전술)': [GK, S('CB', 0, 24), S('CB', 0, 44), S('LM', 14, 12), S('CM', 12, 34), S('RM', 14, 56), S('LW', 32, 6), S('CAM', 30, 21), S('ST', 37, 34), S('CAM', 30, 47), S('RW', 32, 62)],
+  'WM 3-2-2-3 (옛날 전술)': [GK, ...B3, S('CDM', 10, 26), S('CDM', 10, 42), S('CAM', 22, 24), S('CAM', 22, 44), S('LW', 34, 10), S('ST', 38, 34), S('RW', 34, 58)],
 };
 
-// ===== 팀 전술 옵션 =====
+// 구역 / 좌표 → 포지션 자동 판정 (커스텀 포메이션용)
+export const ZONES = { DF: [0, 8], MF: [8, 26], FW: [26, 40] };
+export function zoneOf(du) { return du < 8 ? 'DF' : du < 26 ? 'MF' : 'FW'; }
+export function posFromSpot(du, v) {
+  const z = zoneOf(du);
+  if (z === 'DF') return v < 18 ? 'LB' : v > 50 ? 'RB' : 'CB';
+  if (z === 'MF') { if (v < 15) return 'LM'; if (v > 53) return 'RM'; return du < 13 ? 'CDM' : du > 21 ? 'CAM' : 'CM'; }
+  return v < 19 ? 'LW' : v > 49 ? 'RW' : 'ST';
+}
+export function validSlots(slots) {
+  return Array.isArray(slots) && slots.length === 11 && slots.filter(s => s && s.pos === 'GK').length === 1 && slots.every(s => s && typeof s.du === 'number' && typeof s.v === 'number');
+}
+export function slotsOf(setup) {
+  if (setup && setup.formation === '커스텀' && validSlots(setup.slots)) return setup.slots;
+  return FORMATIONS[setup && setup.formation] || FORMATIONS['4-4-2'];
+}
+export function shapeLabel(slots) {
+  const c = { DF: 0, MF: 0, FW: 0 };
+  for (const s of slots) if (s.pos !== 'GK') c[zoneOf(s.du)]++;
+  return `${c.DF}-${c.MF}-${c.FW}`;
+}
+
+// ===== 전술 =====
+// ✨ 표시 = 기본안에 더해 제안으로 추가한 항목
+export const STYLES = {
+  balance: { name: '밸런스 ✨', ment: 0, desc: '공수 균형을 맞춘 기본 전술. 뚜렷한 강점도 약점도 없어요.', strong: [],
+    preset: {} },
+  possession: { name: '점유율', ment: 0, desc: '공을 오래 소유하며 상대를 지치게 합니다. 짧은 패스와 느린 템포로 안전하게 기회를 기다려요.', strong: ['catenaccio', 'wing'],
+    preset: { press: 'normal', line: 'mid', buildup: 'back', passing: 'short', tempo: 'normal', final: 'patient' } },
+  gegen: { name: '게겐프레싱', ment: 1, desc: '공을 잃는 순간 여러 명이 달려들어 바로 되찾습니다. 체력 소모가 매우 커요.', strong: ['possession', 'tiki', 'balance'],
+    preset: { press: 'strong', line: 'high', compact: 'narrow', tackle: 'hard', passing: 'mixed', tempo: 'fast', final: 'mixed' } },
+  tiki: { name: '티키타카', ment: 0, desc: '짧고 빠른 패스를 주고받으며 좁은 공간을 뚫습니다. 패스 능력이 좋아야 해요.', strong: ['bus', 'catenaccio'],
+    preset: { press: 'normal', line: 'high', compact: 'narrow', buildup: 'center', passing: 'short', tempo: 'normal', final: 'patient' } },
+  wing: { name: '윙 플레이', ment: 0, desc: '측면으로 넓게 벌려 돌파한 뒤 크로스로 마무리합니다. 윙어·풀백과 헤딩이 중요해요.', strong: ['bus', 'tiki'],
+    preset: { buildup: 'flanks', passing: 'mixed', final: 'mixed', fbrun: 'high', dwidth: 'normal' } },
+  hoof: { name: '뻥축구', ment: 0, desc: '중원을 건너뛰고 앞으로 길게 차 넣습니다. 키 크고 힘센 공격수가 있으면 무서워요.', strong: ['gegen', 'total'],
+    preset: { passing: 'long', tempo: 'fast', buildup: 'mixed', final: 'high', ck: 'far' } },
+  counter: { name: '역습', ment: -1, desc: '내려앉아 있다가 공을 뺏는 순간 빠르게 상대 뒷공간을 노립니다. 발 빠른 공격수가 핵심!', strong: ['possession', 'gegen', 'total'],
+    preset: { press: 'own', line: 'low', passing: 'space', tempo: 'fast', final: 'early' } },
+  catenaccio: { name: '카테나치오', ment: -1, desc: '빗장 수비! 대인 마크로 상대 공격수를 꽁꽁 묶고, 역습 한 방을 노립니다.', strong: ['hoof', 'counter', 'wing'],
+    preset: { press: 'own', line: 'low', compact: 'narrow', marking: 'man', tackle: 'hard', passing: 'space', fbrun: 'low' } },
+  bus: { name: '버스 세우기', ment: -2, desc: '골문 앞에 버스를 세운 듯 전원 수비! 실점은 적지만 득점도 어려워요. 세트피스로 한 골을 노려요.', strong: ['counter', 'hoof'],
+    preset: { press: 'hold', line: 'vlow', compact: 'narrow', dwidth: 'narrow', passing: 'long', fbrun: 'low', final: 'setpiece' } },
+  total: { name: '토탈 풋볼 ✨', ment: 1, desc: '모든 선수가 포지션을 바꿔가며 공격과 수비에 참여합니다. 강력하지만 체력이 빨리 닳아요.', strong: ['catenaccio', 'bus'],
+    preset: { press: 'strong', line: 'high', passing: 'short', tempo: 'fast', fbrun: 'high', compact: 'normal' } },
+};
+export const STYLE_KEYS = Object.keys(STYLES);
+export function styleWeak(k) { return STYLE_KEYS.filter(o => STYLES[o].strong.includes(k)); }
+// a가 b에게 유리하면 +1, 불리하면 -1
+export function styleEdge(a, b) {
+  if (!STYLES[a] || !STYLES[b]) return 0;
+  return (STYLES[a].strong.includes(b) ? 1 : 0) - (STYLES[b].strong.includes(a) ? 1 : 0);
+}
+
 export const TACTIC_OPTIONS = {
-  mentality: { label: '공격 성향', opts: [['defensive', '수비적'], ['balanced', '균형'], ['attacking', '공격적']] },
-  passing: { label: '패스 스타일', opts: [['short', '짧은 패스'], ['mixed', '혼합'], ['long', '롱볼']] },
-  tempo: { label: '템포', opts: [['slow', '느리게'], ['normal', '보통'], ['fast', '빠르게']] },
-  focus: { label: '공격 방향', opts: [['center', '중앙'], ['mixed', '혼합'], ['flanks', '측면']] },
-  width: { label: '공격 폭', opts: [['narrow', '좁게'], ['normal', '보통'], ['wide', '넓게']] },
-  line: { label: '수비 라인', opts: [['low', '낮게'], ['mid', '보통'], ['high', '높게']] },
-  press: { label: '압박 강도', opts: [['low', '내려서기'], ['mid', '보통'], ['high', '전방 압박']] },
-  tackle: { label: '태클 강도', opts: [['careful', '신중하게'], ['normal', '보통'], ['hard', '거칠게']] },
-  counter: { label: '역습', opts: [['off', '안 함'], ['on', '적극 역습']] },
-  trap: { label: '오프사이드 트랩', opts: [['off', '안 함'], ['on', '사용']] },
+  // ---- 수비 ----
+  press: { group: 'def', label: '압박 세기', help: '상대가 공을 가졌을 때 얼마나 적극적으로 달려드는지 정해요.', opts: [
+    ['strong', '강한 압박', '어디서든 2~3명이 달려들어 공을 뺏어요. 상대 실수를 많이 유도하지만 체력 소모가 크고, 롱볼·공간 패스에 뒷공간이 뚫려요.'],
+    ['normal', '보통 압박', '가까운 선수 1명이 압박하고 나머지는 자리를 지켜요.'],
+    ['own', '수비 지역에서만', '상대가 우리 진영에 들어왔을 때만 압박해요. 체력은 아끼지만 상대가 편하게 공을 돌려요.'],
+    ['hold', '자리 지키기', '거의 압박하지 않고 수비 대형을 유지해요. 뚫리기는 어렵지만 공을 되찾기도 어려워요.']] },
+  line: { group: 'def', label: '수비 라인', help: '수비수들이 얼마나 위에 서 있는지 정해요.', opts: [
+    ['vhigh', '매우 높음', '하프라인 근처까지 올라가 상대를 가둬요. 스루패스·빠른 공격수에게 매우 위험!'],
+    ['high', '높음', '상대 진영 가까이에서 수비해요. 뒷공간이 생겨요.'],
+    ['mid', '보통', '균형 잡힌 높이.'],
+    ['low', '낮음', '우리 진영 깊숙이 내려서요. 뒷공간은 없지만 상대가 슈팅할 기회가 늘어요.'],
+    ['vlow', '매우 낮음', '페널티 박스 앞까지 내려앉아요. 크로스·중거리슛·세트피스에 약해요.']] },
+  trap: { group: 'def', label: '오프사이드 트랩', help: '수비 라인을 한꺼번에 끌어올려 상대 공격수를 오프사이드에 빠뜨려요.', opts: [
+    ['on', '사용', '오프사이드를 자주 유도하지만, 실패하면 골키퍼와 일대일 위기!'],
+    ['off', '사용 안 함', '안정적으로 수비 라인을 지켜요.']] },
+  dwidth: { group: 'def', label: '사이드 간격', help: '수비할 때 좌우로 얼마나 넓게 서는지 정해요.', opts: [
+    ['wide', '넓게', '측면을 잘 막지만 중앙 사이 공간이 벌어져요.'],
+    ['normal', '보통', '균형.'],
+    ['narrow', '좁게', '중앙을 단단히 잠그지만 측면 돌파와 크로스에 약해요.']] },
+  compact: { group: 'def', label: '공수 간격', help: '수비수와 공격수 사이의 앞뒤 거리를 정해요.', opts: [
+    ['wide', '넓게', '공격수가 앞에 남아 역습이 쉽지만, 중원에 빈 공간이 생겨요.'],
+    ['normal', '보통', '균형.'],
+    ['narrow', '좁게', '촘촘하게 뭉쳐 중앙 패스를 막아요. 대신 롱볼 한 번에 넘어가기 쉬워요.']] },
+  marking: { group: 'def', label: '마킹 방식 ✨', help: '상대 선수를 따라다닐지, 자기 구역을 지킬지 정해요.', opts: [
+    ['zonal', '지역 방어', '각자 맡은 구역을 지켜요. 크로스·세트피스 수비에 강해요.'],
+    ['man', '대인 방어', '정해진 상대를 끝까지 따라가 몸싸움·공중볼에 강해요. 대신 침투 움직임에 끌려나가 공간이 생기고 체력이 더 들어요.']] },
+  tackle: { group: 'def', label: '태클 강도 ✨', help: '얼마나 과감하게 태클을 할지 정해요.', opts: [
+    ['careful', '신중하게', '파울·카드가 적지만 공을 덜 뺏어요.'],
+    ['normal', '보통', '균형.'],
+    ['hard', '거칠게', '공을 잘 뺏지만 파울·카드·부상이 늘어요.']] },
+  // ---- 공격 ----
+  buildup: { group: 'att', label: '빌드업', help: '공격을 어디서부터, 어느 방향으로 풀어갈지 정해요.', opts: [
+    ['mixed', '상황에 따라 ✨', '빈 곳을 보고 자유롭게 풀어가요.'],
+    ['back', '후방 빌드업', '골키퍼·수비수부터 짧게 차근차근 올라가요. 안정적이지만 강한 압박에 걸리면 위험!'],
+    ['flanks', '측면 벌리기', '좌우로 넓게 벌려 측면으로 공격해요. 좁게 서는 수비에 효과적.'],
+    ['center', '중앙 공략', '가운데로 파고들어요. 스루패스·중거리슛이 많아지고, 넓게 서는 수비에 효과적.']] },
+  passing: { group: 'att', label: '패스 방식', help: '어떤 패스를 주로 쓸지 정해요.', opts: [
+    ['short', '짧은 패스 위주', '정확하지만 전진이 느리고 강한 압박에 막히기 쉬워요.'],
+    ['mixed', '혼합형', '상황에 맞게 섞어요.'],
+    ['long', '긴 패스 위주', '압박을 건너뛰고 한 번에 전방으로! 정확도는 낮아요.'],
+    ['space', '공간 패스 위주', '수비 뒷공간으로 찔러줘요. 높은 수비 라인을 상대로 아주 위협적이지만 오프사이드가 늘어요.']] },
+  tempo: { group: 'att', label: '템포', help: '공격 속도를 정해요.', opts: [
+    ['fast', '빠르게', '상대가 자리 잡기 전에 공격! 실수가 늘고 체력이 빨리 닳아요.'],
+    ['normal', '보통', '균형.'],
+    ['slow', '천천히', '여유 있게 공을 돌려 실수를 줄여요. 상대 수비가 정비할 시간을 줘요.']] },
+  final: { group: 'att', label: '파이널 서드', help: '상대 진영 마지막 1/3 지역에서 어떻게 골을 노릴지 정해요.', opts: [
+    ['mixed', '혼합 크로스', '높고 낮은 크로스를 섞어요.'],
+    ['high', '높은 크로스', '공중으로 띄워 헤딩 싸움! 키 큰 공격수가 있으면 좋고, 지역 방어에 약간 막혀요.'],
+    ['early', '얼리 크로스', '수비가 자리 잡기 전에 일찍 올려요. 높은 수비 라인을 상대로 효과적.'],
+    ['low', '낮은 크로스', '땅볼로 깔아주는 컷백! 키가 작아도 OK, 깊게 내려선 수비에 효과적.'],
+    ['patient', '침착하게 골찬스 만들기', '확실한 기회가 올 때까지 기다려요. 슈팅은 적지만 정확해요.'],
+    ['shoot', '슛 난사하기', '기회만 보이면 슈팅! 중거리슛이 많아지고, 내려선 수비를 상대로 쓸 만해요.'],
+    ['setpiece', '세트피스 노리기', '파울·코너킥을 얻어내려 해요. 세트피스 헤딩이 강해져요.']] },
+  fbrun: { group: 'att', label: '풀백 공격 가담 ✨', help: '측면 수비수가 얼마나 공격에 올라갈지 정해요.', opts: [
+    ['high', '적극적', '풀백이 높이 올라가 측면 숫자 싸움에 유리! 대신 역습에 뒷공간이 비어요.'],
+    ['normal', '보통', '균형.'],
+    ['low', '자제', '풀백은 수비에 집중해요.']] },
+  // ---- 세트피스 ----
+  fk: { group: 'set', label: '프리킥', help: '골문 근처 프리킥을 어떻게 처리할지 정해요.', opts: [
+    ['direct', '직접 차기', '전담 키커가 바로 골문을 노려요. 프리킥 능력이 좋을 때!'],
+    ['second', '두 번째 선수가 차기', '옆으로 살짝 내주고 두 번째 선수가 슈팅해요. 수비벽을 피하기 쉬워요. 중거리슛이 좋은 선수가 있을 때!'],
+    ['pass', '되도록 패스하기', '무리하지 않고 패스로 공격을 이어가요.']] },
+  ck: { group: 'set', label: '코너킥', help: '코너킥을 어떻게 처리할지 정해요.', opts: [
+    ['short', '짧게 패스하기', '가까운 선수에게 짧게 주고 다시 공격을 만들어요.'],
+    ['near', '짧게 올리기', '니어포스트로 빠르게 올려요. 지역 방어의 빈틈을 노려요.'],
+    ['far', '길게 올리기', '파포스트로 높게! 키 크고 점프 좋은 선수가 있을 때.']] },
 };
-
-export const TACTIC_HELP = {
-  mentality: '공격적이면 많은 선수가 올라가 골을 노리지만 뒷공간이 비어 역습에 약해집니다.',
-  passing: '짧은 패스는 정확하지만 전방 압박에 막히기 쉽고, 롱볼은 압박을 피하지만 정확도가 낮습니다.',
-  tempo: '빠른 템포는 상대를 흔들지만 실수가 늘고 체력이 빨리 닳습니다.',
-  focus: '측면 공격은 크로스와 헤딩, 중앙 공격은 스루패스와 중거리슛이 많아집니다.',
-  width: '넓게 벌리면 상대 수비가 벌어지고, 좁히면 중앙 숫자 싸움에 유리합니다.',
-  line: '높은 라인은 상대를 좁은 공간에 가두지만 빠른 공격수에게 뒷공간을 내줍니다.',
-  press: '전방 압박은 공을 빨리 되찾지만 체력 소모가 크고, 뚫리면 위험합니다.',
-  tackle: '거친 태클은 공을 잘 뺏지만 파울·카드·부상을 부릅니다.',
-  counter: '공을 뺏는 순간 빠르게 전진합니다. 상대가 공격적일 때 효과가 큽니다.',
-  trap: '수비 라인을 한꺼번에 올려 오프사이드를 유도합니다. 실패하면 일대일 위기!',
-};
-
+export const TACTIC_GROUPS = [
+  { key: 'def', label: '🛡 수비 전술' },
+  { key: 'att', label: '⚔️ 공격 전술' },
+  { key: 'set', label: '🎯 세트피스 전술' },
+];
 export const DEFAULT_TACTIC = {
-  mentality: 'balanced', passing: 'mixed', tempo: 'normal', focus: 'mixed', width: 'normal',
-  line: 'mid', press: 'mid', tackle: 'normal', counter: 'off', trap: 'off',
+  style: 'balance', press: 'normal', line: 'mid', trap: 'off', dwidth: 'normal', compact: 'normal', marking: 'zonal', tackle: 'normal',
+  buildup: 'mixed', passing: 'mixed', tempo: 'normal', final: 'mixed', fbrun: 'normal', fk: 'direct', ck: 'far',
 };
+export function applyStyle(styleKey) {
+  return { ...DEFAULT_TACTIC, ...(STYLES[styleKey] ? STYLES[styleKey].preset : {}), style: styleKey };
+}
+export function optLabel(k, v) { const o = TACTIC_OPTIONS[k]; const x = o && o.opts.find(z => z[0] === v); return x ? x[1] : v; }
+// 세부 옵션끼리의 상성 설명 (툴팁·하프타임 조언용)
+export const COUNTER_TIPS = [
+  { if: { press: 'strong' }, beat: { passing: ['long', 'space'] }, text: '강한 압박 ↔ 긴 패스·공간 패스에 뒷공간이 뚫려요' },
+  { if: { press: 'strong' }, weak: { buildup: ['back'], passing: ['short'] }, text: '강한 압박 → 후방 빌드업·짧은 패스를 괴롭혀요' },
+  { if: { line: ['high', 'vhigh'] }, beat: { passing: ['space'], final: ['early'] }, text: '높은 수비 라인 ↔ 공간 패스·얼리 크로스에 약해요' },
+  { if: { line: ['low', 'vlow'] }, beat: { final: ['high', 'low', 'shoot', 'setpiece'] }, text: '낮은 수비 라인 ↔ 크로스·중거리슛·세트피스에 약해요' },
+  { if: { dwidth: 'narrow' }, beat: { buildup: ['flanks'] }, text: '좁은 사이드 간격 ↔ 측면 벌리기에 약해요' },
+  { if: { dwidth: 'wide' }, beat: { buildup: ['center'] }, text: '넓은 사이드 간격 ↔ 중앙 공략에 약해요' },
+  { if: { compact: 'narrow' }, beat: { passing: ['long'] }, text: '좁은 공수 간격 ↔ 롱볼 한 방에 넘어가요 (대신 중앙 공략은 잘 막아요)' },
+  { if: { marking: 'man' }, beat: { passing: ['space'], tempo: ['fast'] }, text: '대인 방어 ↔ 빠른 침투에 끌려나가요' },
+  { if: { marking: 'zonal' }, beat: { final: ['low'] }, text: '지역 방어 ↔ 낮은 크로스(컷백)에 약해요 (높은 크로스는 잘 막아요)' },
+  { if: { trap: 'on' }, beat: { passing: ['space'] }, text: '오프사이드 트랩 ↔ 공간 패스: 성공하면 오프사이드, 실패하면 일대일!' },
+];
 
 export const TEAM_COLORS = [
   ['#e53935', '#ffffff'], ['#1e88e5', '#ffffff'], ['#43a047', '#ffffff'], ['#fdd835', '#222222'],

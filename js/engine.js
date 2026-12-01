@@ -1,6 +1,6 @@
 // ===== Football Manager BK : 경기 엔진 =====
 // 순수 로직 (DOM 없음). GM이 모든 경기를 시뮬레이션하고 결과 프레임을 학생에게 전송한다.
-import { FORMATIONS, GRADE_RANGE, GRADE_CAP, positionFit, ATTR_KEYS, DEFAULT_TACTIC } from './data.js';
+import { FORMATIONS, GRADE_RANGE, GRADE_CAP, positionFit, ATTR_KEYS, DEFAULT_TACTIC, STYLES, styleEdge, validSlots } from './data.js';
 
 export const PITCH_L = 105, PITCH_W = 68;
 const L = PITCH_L, W = PITCH_W, DT = 0.25;
@@ -74,8 +74,36 @@ export function posRating(p, pos) {
 }
 export function overall(p) { return posRating(p, (p.positions || ['CM'])[0]); }
 
+// 팀 전술 → 엔진 내부 파라미터
+export function tacticParams(t) {
+  const st = STYLES[t.style] || STYLES.balance;
+  const tp = {
+    style: t.style, ment: st.ment,
+    counter: ['counter', 'catenaccio', 'bus'].includes(t.style),
+    cpress: ['gegen', 'total'].includes(t.style),
+    lineBase: { vhigh: 47, high: 41, mid: 33, low: 22, vlow: 15 }[t.line] || 33,
+    press: t.press, trap: t.trap === 'on',
+    dwf: { wide: 0.8, normal: 0.68, narrow: 0.56 }[t.dwidth] || 0.68,
+    defStretch: { wide: 0.9, normal: 0.75, narrow: 0.6 }[t.compact] || 0.75,
+    attStretch: { wide: 1.25, normal: 1.12, narrow: 1.0 }[t.compact] || 1.12,
+    focus: t.buildup || 'mixed',
+    attWf: { flanks: 1.0, center: 0.72, back: 0.86, mixed: 0.88 }[t.buildup] || 0.88,
+    passing: t.passing, tempo: t.tempo, final: t.final, fk: t.fk, ck: t.ck, marking: t.marking, tackle: t.tackle,
+    fbDu: { high: 15, normal: 7, low: 2 }[t.fbrun] ?? 7,
+    drain: 1,
+  };
+  if (t.line === 'low' || t.line === 'vlow') tp.defStretch = Math.min(tp.defStretch, t.line === 'vlow' ? 0.55 : 0.62);
+  if (t.press === 'strong') tp.drain *= 1.18;
+  if (tp.cpress) tp.drain *= 1.18;
+  if (t.style === 'total') tp.drain *= 1.12;
+  if (t.marking === 'man') tp.drain *= 1.06;
+  if (t.tempo === 'fast') tp.drain *= 1.08;
+  if (t.style === 'bus') tp.lineBase = Math.min(tp.lineBase, 15);
+  return tp;
+}
+
 export function autoLineup(roster, formation) {
-  const slots = FORMATIONS[formation] || FORMATIONS['4-4-2'];
+  const slots = Array.isArray(formation) ? formation : (FORMATIONS[formation] || FORMATIONS['4-4-2']);
   const used = new Set(); const lineup = [];
   const order = slots.map((s, i) => i).sort((a, b) => (slots[a].pos === 'GK' ? -1 : 0) - (slots[b].pos === 'GK' ? -1 : 0));
   const res = new Array(slots.length).fill(null);
@@ -107,6 +135,8 @@ export class Match {
     this.scheduled = [];
     this.players = {};
     this.teams = [this._mkTeam(0, cfg.home), this._mkTeam(1, cfg.away)];
+    this.cpressUntil = [-1, -1];
+    this._retac();
     this.period = 1; this.clock = 0; this.added = null; this.totalTime = 0;
     this.state = 'play';         // play | halftime | et_break | pens | finished
     this.mode = 'restart';       // play | restart | goal
@@ -127,10 +157,11 @@ export class Match {
 
   // ---------- 초기화 ----------
   _mkTeam(side, c) {
-    const formation = FORMATIONS[c.formation] ? c.formation : '4-4-2';
+    const custom = c.formation === '커스텀' && validSlots(c.slots);
+    const formation = custom ? '커스텀' : FORMATIONS[c.formation] ? c.formation : '4-4-2';
     const t = {
       side, name: c.name || (side ? '원정' : '홈'), color: c.color || (side ? '#1e88e5' : '#e53935'), color2: c.color2 || '#fff',
-      formation, slots: FORMATIONS[formation].map(s => ({ ...s })), tactic: { ...DEFAULT_TACTIC, ...(c.tactic || {}) },
+      formation, slots: (custom ? c.slots : FORMATIONS[formation]).map(s => ({ pos: s.pos, du: s.du, v: s.v })), tactic: { ...DEFAULT_TACTIC, ...(c.tactic || {}) },
       lineup: [], bench: [], subsUsed: 0, windowsUsed: 0, subbedOff: new Set(), score: 0, dir: 1,
       hiddenUsed: false, effects: [], pendingSubs: [], pens: [],
       stats: { shots: 0, sot: 0, passes: 0, passOk: 0, fouls: 0, corners: 0, offsides: 0, yc: 0, rc: 0, saves: 0, tackles: 0 },
@@ -167,6 +198,11 @@ export class Match {
     };
     this.players[pl.key] = pl;
     return pl;
+  }
+
+  _retac() {
+    for (const t of this.teams) t.tp = tacticParams(t.tactic);
+    for (const t of this.teams) t.edge = styleEdge(t.tactic.style, this.teams[1 - t.side].tactic.style);
   }
 
   _setDirs() {
@@ -210,7 +246,7 @@ export class Match {
     for (const e of this.teams[pl.side].effects) if (e.until > this.totalTime && (!e.attrs || e.attrs.has(k))) b += e.amt;
     let v = Math.min(pl.cur[k] + b, GRADE_CAP[g]);
     if (!PHYS.has(k)) v *= (GK_ATTRS.has(k) && pl.pos === 'GK') ? 1 : pl.fit;
-    return v * this.cond(pl);
+    return v * this.cond(pl) * (1 + 0.05 * this.teams[pl.side].edge);
   }
   comp(pl, name) {
     const w = COMP[name]; let s = 0;
@@ -267,16 +303,20 @@ export class Match {
     const t = this.teams[side];
     if (this.state === 'finished' || this.state === 'pens') return { ok: false, msg: '지금은 바꿀 수 없어요.' };
     if (cmd.type === 'tactic') {
-      t.tactic = { ...t.tactic, ...cmd.tactic };
+      const before = t.tactic.style;
+      t.tactic = { ...DEFAULT_TACTIC, ...t.tactic, ...cmd.tactic };
+      this._retac();
+      if (cmd.tactic.style && cmd.tactic.style !== before) this._ev('tactic', `📋 ${t.name}, 전술 유형을 '${(STYLES[t.tactic.style] || {}).name}'(으)로 바꿉니다!`, side);
       return { ok: true };
     }
     if (cmd.type === 'formation') {
-      if (!FORMATIONS[cmd.formation]) return { ok: false };
+      const custom = cmd.formation === '커스텀' && validSlots(cmd.slots);
+      if (!FORMATIONS[cmd.formation] && !custom) return { ok: false };
       // 현재 출전 선수 순서를 유지한 채 새 포메이션 슬롯에 배치
       t.formation = cmd.formation;
       const old = t.lineup.slice();
       const order = cmd.order && cmd.order.length === 11 ? cmd.order.map(id => old.find(k => k && this.players[k].id === id) || null) : old;
-      t.slots = FORMATIONS[cmd.formation].map(s => ({ ...s }));
+      t.slots = (custom ? cmd.slots : FORMATIONS[cmd.formation]).map(s => ({ pos: s.pos, du: s.du, v: s.v }));
       t.lineup = order.slice(0, 11);
       t.lineup.forEach((k, i) => { if (k) { const p = this.players[k]; p.slot = i; p.pos = t.slots[i].pos; p.fit = positionFit(p.rp, p.pos); } });
       this._ev('tactic', `${t.name}, 포메이션을 ${cmd.formation}(으)로 변경합니다.`, side);
@@ -401,11 +441,13 @@ export class Match {
 
   _drain() {
     for (const p of this.allOn()) {
-      const t = this.teams[p.side].tactic;
+      const tp = this.teams[p.side].tp;
       const sp = p._spd || 0, ms = this.maxSpeed(p) || 7;
       let d = DT * (0.0042 + 0.0125 * Math.min(1.4, (sp / ms) ** 2));
       d *= 1.36 - 0.07 * p.cur.stamina;
-      if (t.press === 'high') d *= 1.18; if (t.tempo === 'fast') d *= 1.08;
+      d *= tp.drain;
+      const otp = this.teams[1 - p.side].tp;
+      if ((otp.style === 'possession' || otp.style === 'tiki') && this.ball.owner && this.players[this.ball.owner].side !== p.side) d *= 1.2;
       if (p.pos === 'GK') d *= 0.35;
       p.stamina = Math.max(0, p.stamina - d * 100 / 100 * (p.stMax / 100) * 1.0);
       p.mental = Math.max(0, p.mental - DT * 0.0016 * (1.3 - 0.06 * p.cur.mental) * (p.traits.includes('리더쉽') ? 0.5 : 1));
@@ -552,14 +594,26 @@ export class Match {
       if (back) this._doPass(taker, back, 'ground', true);
     } else if (r.type === 'corner') {
       t.stats.corners++;
-      this._doCross(taker, 'corner');
+      const ck = t.tp.ck;
+      if (ck === 'short') {
+        const m = this.onPitch(r.side).filter(p => p !== taker && p.pos !== 'GK').sort((a, b) => hyp(a.x - r.x, a.y - r.y) - hyp(b.x - r.x, b.y - r.y))[0];
+        if (m) { this._doPass(taker, m, 'ground', true); return; }
+      }
+      this._doCross(taker, ck === 'near' ? 'corner_near' : ck === 'far' ? 'corner_far' : 'corner');
     } else if (r.type === 'pk') {
       this._doPenalty(taker);
     } else if (r.type === 'fk') {
       const { u, v } = this.tc(t, r.x, r.y);
       const d = hyp(L - u, 34 - v);
-      if (d < 30 && Math.abs(v - 34) < 22 && u > 72 && this.rng() < 0.65) this._shoot(taker, 'fk');
-      else if (u > 72 && Math.abs(v - 34) >= 14) this._doCross(taker, 'fk');
+      const fk = t.tp.fk;
+      const inRange = d < 30 && Math.abs(v - 34) < 22 && u > 72;
+      if (inRange && fk === 'direct') this._shoot(taker, 'fk');
+      else if (inRange && fk === 'second') {
+        const sec = this.onPitch(r.side).filter(p => p !== taker && p.pos !== 'GK').sort((a, b) => (this.comp(b, 'longShot') - hyp(b.x - r.x, b.y - r.y) * 0.08) - (this.comp(a, 'longShot') - hyp(a.x - r.x, a.y - r.y) * 0.08))[0];
+        if (sec) { const w2 = this.wc(t, u, v + (v < 34 ? 2 : -2)); sec.x = w2.x; sec.y = w2.y; this.ball.x = w2.x; this.ball.y = w2.y; this.ball.owner = null; this._ev('fk', `🎯 프리킥! ${taker.name}가 살짝 내주고 ${sec.name}의 슈팅!`, r.side); this._shoot(sec, 'fk2'); }
+        else this._shoot(taker, 'fk');
+      }
+      else if (u > 72 && Math.abs(v - 34) >= 14 && fk !== 'pass') this._doCross(taker, 'fk');
       else this.decisionT = 0.1;
     } else if (r.type === 'throw') {
       const { u } = this.tc(t, r.x, r.y);
@@ -577,7 +631,10 @@ export class Match {
     const b = this.ball;
     const prevSide = b.owner ? this.players[b.owner].side : b.lastTouch;
     b.owner = pl.key; b.flight = null; b.vx = b.vy = 0; b.z = 0; b.lastTouch = pl.side;
-    if (!quiet && prevSide !== pl.side && this.teams[pl.side].tactic.counter === 'on') this.counterUntil[pl.side] = this.totalTime + 7;
+    if (!quiet && prevSide !== pl.side) {
+      if (this.teams[pl.side].tp.counter) this.counterUntil[pl.side] = this.totalTime + 7;
+      if (this.teams[1 - pl.side].tp.cpress) this.cpressUntil[1 - pl.side] = this.totalTime + 5;
+    }
     const tempo = this.teams[pl.side].tactic.tempo;
     this.decisionT = ({ slow: 1.5, normal: 1.1, fast: 0.75 }[tempo] || 1.1) + this.rng() * 0.6;
     if (this.counterUntil[pl.side] > this.totalTime) this.decisionT *= 0.6;
@@ -652,9 +709,9 @@ export class Match {
     if (pl.pos === 'GK' && u < 18) return this._gkDistribute(pl, false);
     const noise = 0.16 - 0.012 * this.val(pl, 'vision');
     const counter = this.counterUntil[pl.side] > this.totalTime;
-    const tac = t.tactic;
+    const tac = t.tactic, tp = t.tp, otp = o.tp;
     // 가치 함수 (기대 득점 x10 스케일)
-    const uw = 0.0006 * (tac.tempo === 'fast' ? 1.3 : tac.tempo === 'slow' ? 0.75 : 1) * (counter ? 1.8 : 1) * (tac.mentality === 'attacking' ? 1.15 : tac.mentality === 'defensive' ? 0.85 : 1);
+    const uw = 0.0006 * (tac.tempo === 'fast' ? 1.3 : tac.tempo === 'slow' ? 0.88 : 1) * (counter ? 1.8 : 1) * (1 + 0.08 * tp.ment) * (tp.focus === 'back' ? 0.93 : 1);
     const crowd = (uu, vv) => { let n = 0; for (const q of opp) { const qq = this.tc(t, q.x, q.y); if (hyp(qq.u - uu, qq.v - vv) < 6) n++; } return n; };
     const V = (uu, vv) => 10 * (0.01 + uw * uu + 0.6 * this._xg(uu, vv) / (1 + 0.45 * crowd(uu, vv)));
     const LOSS = (uu, vv) => 10 * (0.01 + 0.0006 * (L - uu) + 0.6 * this._xg(L - uu, W - vv));
@@ -668,16 +725,18 @@ export class Match {
     if (dist < 33) {
       const sk = dist > 20 ? this.comp(pl, 'longShot') : this.comp(pl, 'finish');
       let w = (0.6 + 0.1 * sk) * (1 - 0.1 * Math.min(press, 3));
-      if (dist > 20) w *= (tac.mentality === 'attacking' ? 1.25 : 1) * (tac.focus === 'center' ? 1.1 : 1) * (pl.traits.includes('뻥축구러') ? 1.4 : 1);
-      if (tac.mentality === 'attacking') w *= 1.1;
-      const sx = this._xg(u, v) * w * 1.25 / (1 + 0.3 * Math.max(0, crowd(u, v) - 1));
+      if (dist > 20) w *= (tp.ment > 0 ? 1.2 : 1) * (tp.focus === 'center' ? 1.1 : 1) * (tp.final === 'shoot' ? 1.6 : 1) * (pl.traits.includes('뻥축구러') ? 1.4 : 1);
+      if (tp.ment > 0) w *= 1.08;
+      if (tp.final === 'shoot') w *= 1.3;
+      let sx = this._xg(u, v) * w * 1.25 / (1 + 0.3 * Math.max(0, crowd(u, v) - 1));
+      if (tp.final === 'patient' && this._xg(u, v) < 0.12) sx *= 0.75;
       consider(7.5 * (sx + (1 - sx) * 0.012), 'shoot');
     }
     // 2) 크로스
-    if (u > 76 && Math.abs(v - 34) > 13) {
+    if (u > (tp.final === 'early' ? 62 : 76) && Math.abs(v - 34) > 12) {
       const inBox = this.onPitch(t.side).filter(q => q !== pl && this.pu(q) > 84 && Math.abs(this.pv(q) - 34) < 18).length;
       const pc = clamp(0.32 + 0.05 * (this.comp(pl, 'cross') - 4) + 0.06 * inBox, 0.05, 0.75);
-      const f = tac.focus === 'flanks' ? 1.3 : tac.focus === 'center' ? 0.75 : 1;
+      const f = (tp.focus === 'flanks' ? 1.3 : tp.focus === 'center' ? 0.75 : 1) * ({ high: 1.15, early: 1.2, low: 1.15, mixed: 1.05, patient: 0.85, shoot: 0.8, setpiece: 1 }[tp.final] || 1) * (tp.style === 'wing' ? 1.15 : 1);
       if (inBox) consider((pc * V(95, 34) * 0.55 - (1 - pc) * LOSS(75, 34) * 0.5) * f, 'cross');
     }
     // 3) 패스
@@ -690,19 +749,21 @@ export class Match {
       const kind = d > 26 ? 'long' : 'ground';
       const p = this._passProb(pl, r, kind, press);
       let bias = 1;
-      if (tac.passing === 'short') bias *= d < 18 ? 1.1 : d > 26 ? 0.8 : 1;
-      if (tac.passing === 'long') bias *= d > 24 ? 1.08 : 1;
-      if (tac.focus === 'flanks' && Math.abs(rv - 34) > 18 && ru > 50) bias *= 1.1;
-      if (tac.focus === 'center' && Math.abs(rv - 34) < 14 && ru > 50) bias *= 1.1;
+      if (tp.passing === 'short') bias *= d < 18 ? 1.1 : d > 26 ? 0.8 : 1;
+      if (tp.passing === 'long') bias *= d > 24 ? 1.08 : 1;
+      if (tp.focus === 'flanks' && Math.abs(rv - 34) > 18 && ru > 45) bias *= 1.1;
+      if (tp.focus === 'center' && Math.abs(rv - 34) < 14 && ru > 45) bias *= 1.1;
+      if (tp.focus === 'back' && u < 50) bias *= d < 22 && ru > u - 2 ? 1.06 : 1;
+      if (tp.final === 'patient' && u > 70) bias *= 1.06;
       const offLn = this._offLine(t.side);
       const offRisk = ru > 52.5 && ru > offLn + 0.2 && ru > u ? clamp(0.55 + 0.06 * this.val(pl, 'vision'), 0, 0.98) : 0;
       const val = (p * V(ru, rv) * bias - (1 - p) * LOSS((u + ru) / 2, (v + rv) / 2)) * (1 - offRisk);
       consider(val, 'pass', { r, kind });
       // 스루패스
-      if (r.runT > 0 && ru > u + 3 && ru > 45 && ru < offLn + 1.2 && d < (tac.passing === 'long' ? 50 : 35)) {
+      if (r.runT > 0 && ru > u + 3 && ru > 45 && ru < offLn + 1.2 && d < (tp.passing === 'long' || tp.passing === 'space' ? 50 : 35)) {
         const pt = this._throughProb(pl, r);
         const tu = Math.min(ru + 9, 101);
-        consider((pt * V(tu, rv) * (tac.focus === 'center' ? 1.12 : 1) * (tac.passing === 'long' ? 1.15 : 1) - (1 - pt) * LOSS(ru, rv)) , 'through', { r });
+        consider((pt * V(tu, rv) * (tp.focus === 'center' ? 1.12 : 1) * (tp.passing === 'space' ? 1.3 : tp.passing === 'long' ? 1.15 : 1) - (1 - pt) * LOSS(ru, rv)) , 'through', { r });
       }
     }
     // 4) 드리블
@@ -712,7 +773,7 @@ export class Match {
       const au2 = Math.min(u + 6, 97), av2 = v + (34 - v) * (u > 80 ? 0.35 : 0.1);
       let pk;
       if (!ahead.length) pk = clamp(0.88 + 0.01 * dsk - 0.1 * press, 0.4, 0.96);
-      else if (o.tactic.line === 'high' && u > 50) pk = 0.12 + sig((dsk - this.comp(ahead[0], 'tackle')) * 0.45 - 0.5) * 0.8;
+      else if (otp.lineBase >= 41 && u > 50) pk = 0.12 + sig((dsk - this.comp(ahead[0], 'tackle')) * 0.45 - 0.5) * 0.8;
       else pk = sig((dsk - this.comp(ahead[0], 'tackle')) * 0.45 - 0.75) * 0.8 * Math.pow(0.7, ahead.length - 1);
       if (u < 96) consider(pk * V(au2, av2) - (1 - pk) * hereLoss + (dsk - 5) * 0.02, 'dribble');
     }
@@ -784,15 +845,23 @@ export class Match {
     if (md < 1.2) p -= 0.12; else if (md < 3) p -= 0.04;
     if (kind !== 'long') { let lp = 0; for (const b of this._laneBlockers(pl, r.x, r.y)) lp += 0.07 * (0.6 + 0.08 * this.comp(b.q, 'intercept')) * (1 - b.d / 2.6); p -= Math.min(lp, 0.22); }
     if (pl.traits.includes('몽골인')) p += 0.06;
-    const o = this.teams[1 - pl.side], my = this.teams[pl.side].tactic;
-    if (o.tactic.press === 'high' && this.pu(pl) < 45) p -= my.passing === 'short' ? 0.08 : my.passing === 'long' ? 0.0 : 0.04;
-    if (o.tactic.press === 'high' && kind === 'long') p += 0.05;      // 전방 압박 뒷공간
+    const o = this.teams[1 - pl.side].tp, my = this.teams[pl.side].tp;
+    const pu0 = this.pu(pl), rvv = this.pv(r);
+    if (o.press === 'strong' && pu0 < 45) p -= (my.passing === 'short' ? 0.07 : my.passing === 'long' ? 0 : 0.035) + (my.focus === 'back' ? 0.04 : 0);
+    if (o.press === 'strong' && kind === 'long') p += 0.05;      // 전방 압박 뒷공간
     if (my.passing === 'long' && kind === 'long') p += 0.07;
     if (my.passing === 'short' && kind !== 'long') p += 0.03;
-    if (o.tactic.press === 'low' && my.passing === 'short') p += 0.04;  // 내려선 상대에겐 점유가 쉽다
-    if (o.tactic.line === 'high' && kind === 'long' && this.pu(r) > this.pu(pl) + 10) p += 0.05;
-    if (this.teams[pl.side].tactic.tempo === 'fast') p -= 0.03;
-    if (this.teams[pl.side].tactic.tempo === 'slow') p += 0.02;
+    if (my.style === 'tiki' && kind !== 'long') p += 0.05;
+    if (my.style === 'possession' && kind !== 'long') p += 0.05;
+    if (my.focus === 'back' && pu0 < 50 && kind !== 'long' && o.press !== 'strong') p += 0.03;
+    if ((o.press === 'own' || o.press === 'hold') && my.passing === 'short' && pu0 < 60) p += 0.04;  // 내려선 상대에겐 점유가 쉽다
+    if (o.lineBase >= 41 && kind === 'long' && this.pu(r) > pu0 + 10) p += 0.05;
+    if (my.focus === 'center' && Math.abs(rvv - 34) < 14 && this.pu(r) > 45) p += o.defStretch <= 0.6 ? -0.05 : o.defStretch >= 0.9 ? 0.05 : 0;
+    if (my.focus === 'center' && o.dwf >= 0.8 && Math.abs(rvv - 34) < 14) p += 0.04;
+    if (my.focus === 'flanks' && o.dwf <= 0.56 && Math.abs(rvv - 34) > 18) p += 0.04;
+    if (o.defStretch <= 0.6 && kind === 'long') p += 0.04;
+    if (my.tempo === 'fast') p -= 0.03;
+    if (my.tempo === 'slow') p += 0.02;
     return clamp(p, 0.05, 0.97);
   }
 
@@ -808,11 +877,14 @@ export class Match {
       if (d < nearD) { nearD = d; defPace = this.comp(q, 'pace'); }
     }
     let p = 0.3 + 0.05 * (sk - 4) + 0.05 * (this.comp(r, 'pace') - defPace) + 0.012 * Math.min(nearD, 12);
-    const ot = this.teams[1 - pl.side].tactic;
-    p += ot.line === 'high' ? 0.15 : ot.line === 'low' ? -0.09 : 0;            // 높은 라인 = 뒷공간
-    if (t.tactic.counter === 'on' && this.counterUntil[pl.side] > this.totalTime) p += ot.mentality === 'attacking' ? 0.1 : 0.04;
+    const ot = this.teams[1 - pl.side].tp, mt = t.tp;
+    p += { 47: 0.2, 41: 0.13, 33: 0, 22: -0.09, 15: -0.14 }[ot.lineBase] ?? 0;   // 높은 라인 = 뒷공간
+    if (mt.counter && this.counterUntil[pl.side] > this.totalTime) p += ot.ment > 0 ? 0.1 : 0.04;
+    if (ot.marking === 'man') p += 0.06;
+    if (mt.passing === 'space') p += 0.05;
+    if (mt.style === 'tiki') p += 0.03;
     if (pl.traits.includes('몽골인')) p += 0.05;
-    const lofted = t.tactic.passing === 'long';
+    const lofted = mt.passing === 'long' || mt.passing === 'space';
     for (const b of this._laneBlockers(pl, tgt.x, tgt.y)) p -= lofted ? 0.03 : 0.09;
     if (lofted) p += 0.04;
     return clamp(p, 0.05, 0.85);
@@ -827,7 +899,7 @@ export class Match {
     const o = this.teams[1 - passer.side];
     const timing = 1.1 - 0.05 * (this.val(r, 'shotPos') + this.val(r, 'reaction')) / 2;
     let margin = ru - line - 0.45 + (this.rng() - 0.5) * 1.2 * Math.max(0.3, timing) + extraNoise;
-    const trap = o.tactic.trap === 'on';
+    const trap = o.tp.trap;
     if (trap) margin += 0.6;
     const truly = margin > 0;
     const close = Math.abs(margin) < 0.4 ? 0.985 : Math.abs(margin) < 1.0 ? 0.996 : 1;
@@ -962,8 +1034,8 @@ export class Match {
   _gkDistribute(gk, goalKick) {
     const t = this.teams[gk.side];
     const mates = this.onPitch(gk.side).filter(p => p !== gk);
-    const oppHigh = this.teams[1 - gk.side].tactic.press === 'high';
-    const goLong = t.tactic.passing === 'long' || (oppHigh && t.tactic.passing !== 'short' && this.rng() < 0.6) || this.rng() < 0.2;
+    const oppHigh = this.teams[1 - gk.side].tp.press === 'strong';
+    const goLong = t.tp.focus !== 'back' && (t.tp.passing === 'long' || t.tp.style === 'hoof' || (oppHigh && t.tp.passing !== 'short' && this.rng() < 0.6) || this.rng() < 0.2);
     if (!goLong) {
       const opts = mates.filter(p => this.pu(p) < 45 && this._nearestOppDist(p) > 5);
       if (opts.length) { this._doPass(gk, opts[(this.rng() * opts.length) | 0], 'ground'); return; }
@@ -984,7 +1056,7 @@ export class Match {
     const a = cands.find(o => o.p.side === side), d = cands.find(o => o.p.side !== side);
     if (!a && !d) { this._loose(x, y); return; }
     if (!a || !d) { const w = (a || d).p; this._setOwner(w); if (w.side === side && passer) { this.teams[side].stats.passOk++; } return; }
-    const sa = this.comp(a.p, 'header') - a.d * 0.3, sd = this.comp(d.p, 'aerialDef') - d.d * 0.3;
+    const sa = this.comp(a.p, 'header') - a.d * 0.3 + (this.teams[side].tp.style === 'hoof' ? 0.5 : 0), sd = this.comp(d.p, 'aerialDef') - d.d * 0.3 + (this.teams[d.p.side].tp.marking === 'man' ? 0.25 : 0);
     const win = this.rng() < sig((sa - sd) * 0.45) ? a.p : d.p;
     this._injuryCheck([a.p, d.p], 0.0008);
     // 헤딩으로 떨어뜨린 공
@@ -1000,18 +1072,30 @@ export class Match {
     const t = this.teams[pl.side], o = this.teams[1 - pl.side];
     pl.dribTo = null;
     this.lastPasser = pl.key;
-    const atk = this.onPitch(t.side).filter(p => p !== pl && p.pos !== 'GK' && this.pu(p) > 82 && Math.abs(this.pv(p) - 34) < 20);
-    const tgtU = 94 + this.rng() * 6, tgtV = 34 + (this.rng() - 0.5) * 14;
+    const ttp = t.tp, otp = o.tp;
+    const lowCross = kind === 'cross' && (ttp.final === 'low' || (ttp.final === 'mixed' && this.rng() < 0.3));
+    const atk = this.onPitch(t.side).filter(p => p !== pl && p.pos !== 'GK' && this.pu(p) > (lowCross ? 78 : 82) && Math.abs(this.pv(p) - 34) < 20);
+    const cornerSideV = this.pv(pl) < 34 ? -1 : 1;
+    let tgtU = 94 + this.rng() * 6, tgtV = 34 + (this.rng() - 0.5) * 14;
+    if (kind === 'corner_near') { tgtU = 99; tgtV = 34 + cornerSideV * 4; }
+    if (kind === 'corner_far') { tgtU = 95; tgtV = 34 - cornerSideV * 7; }
+    if (lowCross) { tgtU = 92; tgtV = 34 + (this.rng() - 0.5) * 10; }
     const tw = this.wc(t, tgtU, tgtV);
     const sk = kind === 'throw' ? (this.val(pl, 'strength') * 0.5 + this.comp(pl, 'cross') * 0.5) : kind === 'fk' ? this.comp(pl, 'fk') * 0.5 + this.comp(pl, 'cross') * 0.5 : this.comp(pl, 'cross');
-    let good = 0.42 + 0.055 * (sk - 4) + (kind === 'corner' ? 0.05 : 0);
-    if (o.tactic.line === 'low') good += 0.05;         // 내려선 수비 상대로는 크로스가 통한다
-    if (o.tactic.width === 'narrow' && kind === 'cross') good += 0.05;
+    const setp = kind !== 'cross';
+    let good = 0.42 + 0.055 * (sk - 4) + (setp ? 0.05 : 0);
+    if (otp.lineBase <= 22) good += otp.lineBase <= 15 ? 0.08 : 0.05;   // 내려선 수비 상대로는 크로스가 통한다
+    if (otp.dwf <= 0.56 && kind === 'cross') good += 0.06;
+    if (ttp.final === 'early' && otp.lineBase >= 41) good += 0.07;
+    if (ttp.final === 'high' && otp.marking === 'zonal') good -= 0.04;
+    if (lowCross && otp.marking === 'zonal') good += 0.05;
+    if (ttp.style === 'wing' && kind === 'cross') good += 0.04;
+    if (kind === 'corner_near' && otp.marking === 'zonal') good += 0.05;
     if (kind === 'cross' && this._weakFoot(pl)) good -= 0.07 * WEAK_PEN[pl.rp.weakFoot];
     if (kind !== 'throw') { t.stats.passes++; pl.st.passes++; }
     const gk = this.gk(o.side);
     this.ball.lastTouch = pl.side;
-    const h = kind === 'throw' ? 5 : 7;
+    const h = lowCross ? 0.4 : kind === 'throw' ? 5 : kind === 'corner_near' ? 5 : 7;
     this._flight(tw.x, tw.y, 1.3, h, () => {
       if (!atk.length || this.rng() > good) {
         // 수비 걷어냄
@@ -1025,17 +1109,28 @@ export class Match {
         else { this.ball.lastTouch = t.side; const ox = t.dir === 1 ? L + 1 : -1; this.ball.x = ox; this._checkOut(); }
         return;
       }
+      // 낮은 크로스 (컷백) : 헤딩 대신 발로 마무리
+      if (lowCross) {
+        const shooter = atk.slice().sort((a, b) => this.comp(b, 'finish') - this.comp(a, 'finish') + (this.rng() - 0.5) * 2)[0];
+        const mk = this.onPitch(o.side).filter(p => p.pos !== 'GK').sort((a, b) => hyp(a.x - tw.x, a.y - tw.y) - hyp(b.x - tw.x, b.y - tw.y))[0];
+        const ws = this.comp(shooter, 'control') - (mk ? this.comp(mk, 'intercept') : 0) + (otp.marking === 'zonal' ? 0.4 : 0);
+        if (mk && this.rng() > sig(ws * 0.5 + 0.2)) { this._setOwner(mk); return; }
+        shooter.x = tw.x; shooter.y = tw.y; shooter.assistFrom = pl.key; shooter.assistAt = this.totalTime;
+        this.ball.owner = null; this.ball.x = tw.x; this.ball.y = tw.y;
+        this._shoot(shooter, 'normal'); return;
+      }
       // GK 공중볼 처리
-      if (gk && this.rng() < 0.1 + 0.03 * (this.comp(gk, 'claim') - 4)) {
+      if (gk && this.rng() < 0.1 + 0.03 * (this.comp(gk, 'claim') - 4) - (kind === 'corner_far' ? 0.03 : 0)) {
         this._setOwner(gk); gk.st.saves++; this.rate(gk, 0.05);
         this._ev('save', `🧤 ${gk.name}, 높이 뛰어올라 공을 펀칭... 아니 캐치합니다!`, o.side); return;
       }
       // 공격수 선택 (헤딩 능력 가중)
-      const weights = atk.map(p => Math.max(0.3, this.comp(p, 'header')) ** 2);
+      const weights = atk.map(p => Math.max(0.3, this.comp(p, 'header')) ** (kind === 'corner_far' ? 3 : 2));
       let r = this.rng() * weights.reduce((a, b) => a + b, 0), target = atk[0];
       for (let i = 0; i < atk.length; i++) { r -= weights[i]; if (r <= 0) { target = atk[i]; break; } }
       const marker = this.onPitch(o.side).filter(p => p.pos !== 'GK').sort((a, b) => hyp(a.x - target.x, a.y - target.y) - hyp(b.x - target.x, b.y - target.y))[0];
-      const sa = this.comp(target, 'header'), sd = marker ? this.comp(marker, 'aerialDef') : 0;
+      const sa = this.comp(target, 'header') + (setp && ttp.final === 'setpiece' ? 0.4 : 0) + (kind === 'corner_near' && otp.marking === 'zonal' ? 0.3 : 0) + (kind === 'corner_far' ? (HEIGHT_B[target.rp.height] || 0) * 0.5 : 0);
+      const sd = marker ? this.comp(marker, 'aerialDef') + (otp.marking === 'man' ? 0.25 : 0) + (otp.marking === 'zonal' && ttp.final === 'high' ? 0.2 : 0) : 0;
       const md = marker ? hyp(marker.x - target.x, marker.y - target.y) : 10;
       const win = this.rng() < sig((sa - sd) * 0.5 - 0.1 + (md > 3 ? 0.8 : 0));
       if (marker) this._injuryCheck([target, marker], 0.001);
@@ -1048,7 +1143,7 @@ export class Match {
         this._shoot(target, kind === 'cross' && this.rng() < 0.3 ? 'volley' : 'header');
       } else {
         this.ball.lastTouch = o.side;
-        if (this.rng() < 0.35) { this._setRestart('corner', t.side, t.dir === 1 ? L : 0, this.rng() < 0.5 ? 0 : W, 6); }
+        if (this.rng() < (ttp.final === 'setpiece' ? 0.5 : 0.35)) { this._setRestart('corner', t.side, t.dir === 1 ? L : 0, this.rng() < 0.5 ? 0 : W, 6); }
         else { const cw = this.wc(t, 64 + this.rng() * 14, 12 + this.rng() * 44); this._flight(cw.x, cw.y, 1.1, 5, () => this._aerial(cw.x, cw.y, o.side, marker)); }
       }
     });
@@ -1060,9 +1155,9 @@ export class Match {
     const u = this.pu(pl), v = this.pv(pl);
     const dist = hyp(L - u, 34 - v);
     const cos = (L - u) / Math.max(dist, 0.5);
-    let sk = kind === 'header' ? this.comp(pl, 'header') : kind === 'volley' ? this.comp(pl, 'volley') : kind === 'fk' ? this.comp(pl, 'fk') : dist > 20 ? this.comp(pl, 'longShot') : this.comp(pl, 'finish');
+    let sk = kind === 'header' ? this.comp(pl, 'header') : kind === 'volley' ? this.comp(pl, 'volley') : kind === 'fk' ? this.comp(pl, 'fk') : kind === 'fk2' ? this.comp(pl, 'longShot') + 0.3 : dist > 20 ? this.comp(pl, 'longShot') : this.comp(pl, 'finish');
     if (kind !== 'header' && this._weakFoot(pl)) sk -= WEAK_PEN[pl.rp.weakFoot];
-    const press = kind === 'fk' ? 0 : this.onPitch(o.side).filter(q => hyp(q.x - pl.x, q.y - pl.y) < 2.5).length;
+    const press = kind === 'fk' || kind === 'fk2' ? 0 : this.onPitch(o.side).filter(q => hyp(q.x - pl.x, q.y - pl.y) < 2.5).length;
     sk -= 0.5 * press;
     if (pl.traits.includes('강심장') && dist < 16) sk += 0.5;
     t.stats.shots++; pl.st.shots++;
@@ -1073,18 +1168,22 @@ export class Match {
     // 블록
     let block = 0;
     if (kind === 'fk') block = 0.2;
+    if (kind === 'fk2') block = 0.12;
     else if (kind === 'normal') for (const b of this._laneBlockers(pl, goalX, W / 2)) block += 0.17 * (0.6 + 0.08 * this.comp(b.q, 'slide'));
-    if (o.tactic.line === 'low' && kind === 'normal') block += 0.17;
+    if (o.tp.lineBase <= 22 && kind === 'normal') block += o.tp.lineBase <= 15 ? 0.22 : 0.17;
+    if (o.tp.style === 'bus' && kind === 'normal') block += 0.12;
+    if (t.tp.final === 'shoot' && o.tp.lineBase <= 22 && dist > 16) block -= 0.06;
     block = Math.min(block, 0.55);
-    let pOn = clamp(0.25 + 0.06 * (sk - 4) - 0.008 * Math.max(0, dist - 8) + 0.12 * (cos - 0.7), 0.1, 0.78);
+    let pOn = clamp(0.32 + 0.06 * (sk - 4) - 0.008 * Math.max(0, dist - 8) + 0.12 * (cos - 0.7), 0.1, 0.78);
     if (kind === 'header') pOn -= 0.06;
-    if (o.tactic.line === 'low' && dist > 16) pOn -= 0.07;
+    if (o.tp.style === 'bus') pOn -= 0.04;
+    if (o.tp.lineBase <= 22 && dist > 16) pOn -= t.tp.final === 'shoot' ? 0.02 : 0.07;
     const gkS = gk ? this.comp(gk, 'shotStop') + (gk.pos === 'GK' ? 0 : -2) : 0;
-    let pG = clamp(0.8 * Math.exp(-dist / 11.5) * (kind === 'header' ? 0.85 : 1) + 0.035 * (sk - 4) - 0.045 * (gkS - 4), 0.03, 0.88);
+    let pG = clamp(1.0 * Math.exp(-dist / 11.5) * (kind === 'header' ? 0.85 : 1) + 0.035 * (sk - 4) - 0.045 * (gkS - 4), 0.03, 0.88);
     if (!gk) pG = 0.95;
     const big = dist < 12 && press === 0;
     this._d('shot_d' + Math.min(30, Math.floor(dist / 5) * 5));
-    const desc = kind === 'header' ? '헤딩슛' : kind === 'volley' ? '발리슛' : kind === 'fk' ? '프리킥' : dist > 20 ? '중거리슛' : '슈팅';
+    const desc = kind === 'header' ? '헤딩슛' : kind === 'volley' ? '발리슛' : kind === 'fk' || kind === 'fk2' ? '프리킥' : dist > 20 ? '중거리슛' : '슈팅';
     const roll = this.rng();
     let outcome;
     if (this.rng() < block) outcome = 'block';
@@ -1102,7 +1201,7 @@ export class Match {
       this._flight(bx, by, 0.25, 0.5, () => {
         this._ev('block', `🛡 ${pl.name}의 ${desc}, 수비가 몸으로 막아냅니다!`, t.side);
         if (bl) this.rate(bl.q, 0.12);
-        if (this.rng() < 0.4) this._setRestart('corner', t.side, goalX, this.rng() < 0.5 ? 0 : W, 6);
+        if (this.rng() < (t.tp.final === 'setpiece' ? 0.6 : 0.4)) this._setRestart('corner', t.side, goalX, this.rng() < 0.5 ? 0 : W, 6);
         else this._loose(bx - t.dir * 4, by + (this.rng() - 0.5) * 8, -t.dir * 3, 0);
       });
       return;
@@ -1278,6 +1377,8 @@ export class Match {
       const tac = this.teams[q.side].tactic.tackle;
       const aggr = { careful: 0.7, normal: 1, hard: 1.3 }[tac] || 1;
       if (pl.dribTo && d < 1.5 && this.rng() < 0.4) { this._duel(q, pl, tac); return; }
+      const boxD = this.pu(pl) > 83 && d < 2.0;
+      if (boxD && this.rng() < 0.08 * (this.teams[q.side].tp.lineBase <= 22 ? 2.2 : 1)) { this._duel(q, pl, tac); return; }
       if (this.rng() > (this.pu(pl) > 68 ? 0.08 : 0.045) * aggr * (0.8 + 0.05 * this.val(q, 'aggression'))) continue;
       this._duel(q, pl, tac);
       return;
@@ -1291,9 +1392,12 @@ export class Match {
     const slideP = tac === 'hard' ? 0.45 : tac === 'careful' ? 0.12 : 0.25;
     const sliding = this.rng() < slideP;
     const ds = (sliding ? this.comp(def, 'slide') : this.comp(def, 'tackle')) + 0.25 * this.comp(def, 'duel') + (tac === 'hard' ? 0.35 : tac === 'careful' ? -0.3 : 0)
-      + (this.teams[att.side].tactic.width === 'narrow' && this.teams[def.side].tactic.width !== 'wide' ? 0.1 : 0)
-      + (this.teams[def.side].tactic.line === 'low' && this.pu(def) < 36 ? 0.55 : 0)
-      - (this.teams[def.side].tactic.line === 'high' && this.pu(att) > 50 ? 0.4 : 0);
+      + (this.teams[att.side].tp.focus === 'center' && this.teams[def.side].tp.dwf < 0.8 ? 0.1 : 0)
+      + (this.teams[def.side].tp.lineBase <= 22 && this.pu(def) < 36 ? 0.55 : 0)
+      + (this.teams[def.side].tp.style === 'bus' && this.pu(def) < 25 ? 0.5 : 0)
+      + (this.teams[def.side].tp.marking === 'man' ? 0.15 : 0)
+      + (this.teams[def.side].tp.style === 'catenaccio' ? 0.15 : 0)
+      - (this.teams[def.side].tp.lineBase >= 41 && this.pu(att) > 50 ? (this.teams[def.side].tp.lineBase >= 47 ? 0.55 : 0.4) : 0);
     const as = this.comp(att, 'dribble') + 0.25 * this.comp(att, 'duel');
     const pWin = sig((ds - as) * 0.45 + 0.6 + (sliding ? 0.15 : 0));
     let pf = 0.03 + (sliding ? 0.035 : 0) + (tac === 'hard' ? 0.03 : tac === 'careful' ? -0.015 : 0);
@@ -1303,7 +1407,8 @@ export class Match {
     const win = this.rng() < pWin;
     if (!win) pf *= 1.25;
     pf *= 0.4;
-    if (this.pu(att) > BOX_U - 4) pf *= 0.17;
+    if (this.teams[att.side].tp.final === 'setpiece' && this.pu(att) > 60) pf *= 1.4;
+    if (this.pu(att) > BOX_U - 4) pf *= this.teams[def.side].tp.lineBase <= 22 ? 0.1 : 0.17;
     if (def.yellow) pf *= 0.4;
     this._injuryCheck([att, def], sliding ? 0.0008 : 0.0004);
     if (this.rng() < pf) { this._foul(def, att, sliding ? 'slide' : 'stand'); return; }
@@ -1487,28 +1592,29 @@ export class Match {
   // ---------- 선수 움직임 ----------
   _slotTarget(p, attacking, ballU, ballV, kickoff) {
     const t = this.teams[p.side];
-    const tac = t.tactic;
+    const tp = t.tp;
     const s = t.slots[p.slot] || { du: 15, v: 34, pos: 'CM' };
     const wall = t.effects.some(e => e.wall && e.until > this.totalTime);
-    const lineBase = wall ? 16 : { low: 20, mid: 33, high: 41 }[tac.line] || 33;
-    const ment = { defensive: -6, balanced: 0, attacking: 6 }[tac.mentality] || 0;
+    const lineBase = wall ? 16 : tp.lineBase;
+    const ment = tp.ment * 5;
     let defLine, stretch, wf, shift;
     if (kickoff) { defLine = 22; stretch = 0.75; wf = 0.85; shift = 0; }
     else if (attacking) {
       defLine = clamp(ballU - 30 + ment, 18, 60);
-      stretch = 1.12 + ment * 0.015;
-      wf = { narrow: 0.72, normal: 0.88, wide: 1.0 }[tac.width] || 0.88;
+      stretch = tp.attStretch + ment * 0.012;
+      wf = tp.attWf;
       shift = 0.15;
     } else {
       defLine = clamp(Math.min(lineBase + (ballU - 52) * 0.3, ballU - 5), 7, lineBase + 12);
-      if (tac.trap === 'on' && ballU > 40) defLine += 2;
-      stretch = tac.line === 'low' || wall ? 0.62 : 0.75;
-      wf = 0.68; shift = 0.32;
+      if (tp.trap && ballU > 40) defLine += 2;
+      stretch = wall ? 0.6 : tp.defStretch;
+      wf = wall ? 0.56 : tp.dwf; shift = 0.32;
     }
     let du = s.du;
-    if (attacking && (s.pos === 'LB' || s.pos === 'RB')) du += tac.mentality === 'attacking' ? 14 : tac.mentality === 'balanced' ? 7 : 2;
+    if (attacking && (s.pos === 'LB' || s.pos === 'RB')) du += tp.fbDu + (tp.style === 'total' ? 4 : 0);
+    if (attacking && tp.style === 'total' && s.pos !== 'GK') du += 3;
     let u = defLine + du * stretch;
-    if (!attacking && !kickoff && tac.counter === 'on' && s.pos === 'ST') u = Math.max(u, defLine + 34);
+    if (!attacking && !kickoff && (tp.counter || tp.defStretch >= 0.9) && s.pos === 'ST') u = Math.max(u, defLine + 34);
     let v = 34 + (s.v - 34) * wf + (ballV - 34) * shift;
     if (s.pos === 'GK') { u = attacking ? clamp(defLine * 0.3, 3, 18) : clamp(2 + (ballU < 30 ? 2 : 0), 1, 6); v = 34 + (ballV - 34) * 0.12; }
     return { u: clamp(u, 0.5, L - 0.5), v: clamp(v, 1, W - 1) };
@@ -1533,11 +1639,11 @@ export class Match {
     const pressers = new Set();
     if (owner && this.mode === 'play') {
       const ds = 1 - owner.side;
-      const tac = this.teams[ds].tactic;
+      const tp = this.teams[ds].tp;
       const ou = this.tc(this.teams[ds], owner.x, owner.y).u; // 수비팀 기준 u
-      let n = tac.press === 'high' ? 2 : 1;
-      if (tac.press === 'low' && ou > 60) n = 0;
-      if (ou < 35) n = Math.max(n, 2);
+      let n = { strong: 2, normal: 1, own: ou < 52 ? 1 : 0, hold: ou < 40 ? 1 : 0 }[tp.press] ?? 1;
+      if (this.cpressUntil[ds] > this.totalTime) n = Math.max(n, 2);
+      if (ou < (tp.press === 'hold' ? 25 : 35)) n = Math.max(n, 2);
       const near = this.onPitch(ds).filter(p => p.pos !== 'GK').map(p => ({ p, d: hyp(p.x - owner.x, p.y - owner.y) })).sort((a, c) => a.d - c.d);
       for (let i = 0; i < Math.max(1, n) && i < near.length; i++) if (n > 0 || near[i].d < 5) pressers.add(near[i].p);
     }
@@ -1569,7 +1675,7 @@ export class Match {
         tu = st.u; tv = st.v;
         if (attacking) {
           const line = this._offLine(p.side);
-          const fwd = ['ST', 'LW', 'RW', 'CAM'].includes(p.pos) || ((p.pos === 'LM' || p.pos === 'RM') && t.tactic.mentality === 'attacking');
+          const fwd = ['ST', 'LW', 'RW', 'CAM'].includes(p.pos) || ((p.pos === 'LM' || p.pos === 'RM') && t.tp.ment > 0);
           if (p.runT > 0) { tu = Math.min(line + 12, 100); tv = tv + (34 - tv) * 0.3; urgent = true; }
           else {
             if (fwd) tu = Math.max(tu, Math.min(line - 0.6, bt.u + 25));
@@ -1577,7 +1683,8 @@ export class Match {
           }
           p.runCool -= DT;
           if (fwd && p.runT <= 0 && p.runCool <= 0 && bt.u > 35 && bt.u < 88 && this.pu(p) > line - 4) {
-            const pr = (t.tactic.tempo === 'fast' ? 0.07 : 0.045) * (this.counterUntil[p.side] > this.totalTime ? 1.8 : 1) * (this.teams[1 - p.side].tactic.line === 'high' ? 1.9 : 1);
+            const otp = this.teams[1 - p.side].tp;
+            const pr = (t.tp.tempo === 'fast' ? 0.07 : 0.045) * (this.counterUntil[p.side] > this.totalTime ? 1.8 : 1) * (otp.lineBase >= 47 ? 2.3 : otp.lineBase >= 41 ? 1.9 : 1) * (t.tp.passing === 'space' ? 1.5 : 1) * (t.tp.style === 'total' ? 1.3 : 1);
             if (this.rng() < pr) { p.runT = 3 + this.rng(); p.runCool = 5 + this.rng() * 4; }
           }
         } else {
@@ -1609,12 +1716,12 @@ export class Match {
       const h = (p.key.charCodeAt(p.key.length - 1) * 7 + p.slot * 13) % 100 / 100;
       if (p.pos === 'GK') { const w = this.wc(t, att ? 30 : 1.5, 34); return { x: w.x, y: w.y }; }
       if (att) {
-        if (['CB', 'ST', 'CAM', 'CDM', 'CM', 'LW', 'RW'].includes(s.pos) && !(s.pos === 'CB' && p.slot % 2 === 0 && t.tactic.mentality === 'defensive')) {
+        if (['CB', 'ST', 'CAM', 'CDM', 'CM', 'LW', 'RW'].includes(s.pos) && !(s.pos === 'CB' && p.slot % 2 === 0 && t.tp.ment < 0)) {
           const w = this.wc(t, 92 + h * 9, 24 + ((p.slot * 37) % 20)); return { x: w.x, y: w.y, urgent: true };
         }
         const w = this.wc(t, 70 + h * 8, 15 + h * 38); return { x: w.x, y: w.y };
       } else {
-        if (s.pos === 'ST' && t.tactic.counter === 'on') { const w = this.wc(t, 45, 34); return { x: w.x, y: w.y }; }
+        if (s.pos === 'ST' && t.tp.counter) { const w = this.wc(t, 45, 34); return { x: w.x, y: w.y }; }
         const w = this.wc(t, 3 + h * 12, 22 + ((p.slot * 41) % 24)); return { x: w.x, y: w.y, urgent: true };
       }
     }
@@ -1639,6 +1746,11 @@ export class Match {
     p._spd = step / DT;
     if (d > 0.01) { p.x += dx / d * step; p.y += dy / d * step; }
     p.x = clamp(p.x, -2, L + 2); p.y = clamp(p.y, -2, W + 2);
+  }
+
+  tacticInfo(side) {
+    const t = this.teams[side], o = this.teams[1 - side];
+    return { my: { ...t.tactic }, opp: { ...o.tactic }, oppFormation: o.formation, edge: t.edge };
   }
 
   // ---------- 재생 속도용 위험도 ----------

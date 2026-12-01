@@ -1,11 +1,11 @@
 // ===== Football Manager BK : GM(교사) 화면 =====
 import { DEFAULT_ROSTER } from './roster.js';
-import { FORMATIONS, TACTIC_OPTIONS, DEFAULT_TACTIC, TEAM_COLORS, ATTR_GROUPS, ATTR_KEYS, POSITIONS, TRAITS, HEIGHTS, BUILDS, FEET, WEAK_FOOT, ATTR_FROM_KR } from './data.js';
+import { FORMATIONS, TACTIC_OPTIONS, TACTIC_GROUPS, DEFAULT_TACTIC, STYLES, STYLE_KEYS, applyStyle, slotsOf, optLabel, TEAM_COLORS, ATTR_GROUPS, ATTR_KEYS, POSITIONS, TRAITS, HEIGHTS, BUILDS, FEET, WEAK_FOOT, ATTR_FROM_KR } from './data.js';
 import { Match, autoLineup } from './engine.js';
 import { HostNet, randomRoom, randomId, decodeCode } from './net.js';
 import { createTournament, currentMatches, roundDone, advanceRound, standings, recordResult, qualifiers, allMatches } from './tournament.js';
 import { PitchRenderer, toPos, fmtClock, periodLabel, contrast } from './render.js';
-import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, defaultSetup, tacticSummary, gradeBadge } from './common.js';
+import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, defaultSetup, tacticSummary, gradeBadge, matchupNotes, styleName, formationLabel, edgeText } from './common.js';
 
 const KEY = 'fmbk-gm-v1';
 const S = load(KEY, null) || {
@@ -31,8 +31,7 @@ function pName(cid) { const p = teamOf(cid); return p ? p.team || p.name : '?'; 
 function aiParticipant(i) {
   const forms = Object.keys(FORMATIONS);
   const f = forms[(Math.random() * forms.length) | 0];
-  const t = { ...DEFAULT_TACTIC };
-  for (const k in TACTIC_OPTIONS) { const o = TACTIC_OPTIONS[k].opts; t[k] = o[(Math.random() * o.length) | 0][0]; }
+  const t = applyStyle(STYLE_KEYS[(Math.random() * STYLE_KEYS.length) | 0]);
   const cid = 'ai-' + randomId(6);
   const col = TEAM_COLORS[(S.order.length) % TEAM_COLORS.length];
   S.participants[cid] = { cid, name: `AI 감독 ${i}`, team: `AI FC ${i}`, color: col[0], color2: col[1], ai: true, setup: { ...defaultSetup(S.roster, f), tactic: t }, submittedAt: Date.now() };
@@ -156,7 +155,7 @@ class Runner {
     this.setups = [hs, as];
     let c2 = A.color;
     if (similar(H.color, A.color)) c2 = A.color2 && !similar(A.color2, H.color) ? A.color2 : (similar(H.color, '#ffffff') ? '#212121' : '#ffffff');
-    const mk = (p, s, color) => ({ name: p.team || p.name, color, color2: color === p.color ? p.color2 : (p.color || '#000'), formation: s.formation, tactic: s.tactic, lineup: s.lineup, bench: s.bench, captain: s.captain, pk: s.pk, fk: s.fk, corner: s.corner });
+    const mk = (p, s, color) => ({ name: p.team || p.name, color, color2: color === p.color ? p.color2 : (p.color || '#000'), formation: s.formation, slots: s.slots, tactic: s.tactic, lineup: s.lineup, bench: s.bench, captain: s.captain, pk: s.pk, fk: s.fk, corner: s.corner });
     this.match = new Match({ home: mk(H, hs, H.color), away: mk(A, as, c2), roster: S.roster, knockout: def.stage !== 'group', extraTime: S.config.extraTime });
     this.acc = 0; this.periodStart = performance.now(); this.lastFrame = 0; this.lastDetail = 0; this.evSent = 0;
     this.done = false; this.htUntil = 0; this.endAt = 0;
@@ -184,7 +183,17 @@ class Runner {
       if (!this.htUntil) {
         this.htUntil = now + S.config.htReal * 1000;
         const until = Date.now() + S.config.htReal * 1000;
-        for (const c of this.recipients()) send(c, { t: 'ht', mid: this.id, until, et: m.state === 'et_break' });
+        const stats = m.stats();
+        for (const c of this.recipients()) {
+          const side = c === this.home ? 0 : c === this.away ? 1 : -1;
+          let ana = null;
+          if (side >= 0) {
+            const ti = m.tacticInfo(side);
+            ana = { notes: matchupNotes(ti.my, ti.opp), oppSummary: tacticSummary({ formation: ti.oppFormation, slots: m.teams[1 - side].slots, tactic: ti.opp }), stats };
+          }
+          send(c, { t: 'ht', mid: this.id, until, et: m.state === 'et_break', ana });
+        }
+        m._ev('ht', `📋 하프타임 — ${m.teams[0].name}: ${styleName(m.teams[0].tactic.style)} vs ${m.teams[1].name}: ${styleName(m.teams[1].tactic.style)} · ${m.teams[0].name} 기준 ${edgeText(m.teams[0].edge)}`, -1);
       }
       if (now >= this.htUntil) { this.htUntil = 0; m.resume(); this.periodStart = now; this.periodClock0 = 0; }
     } else if (m.state === 'finished') {
@@ -379,14 +388,14 @@ function showSetup(cid) {
   const p = S.participants[cid];
   const s = sanitizeSetup(p.setup, S.roster);
   const nm = id => { const r = S.roster.find(x => x.id === id); return r ? r.name : '-'; };
-  const slots = FORMATIONS[s.formation];
+  const slots = slotsOf(s);
   modal(`<h3>${esc(p.team)} <span class="muted">(${esc(p.name)})</span></h3>
     <p>${esc(tacticSummary(s))}</p>
     <div class="row gap wrap">
       <div><h4>선발</h4><ol>${s.lineup.map((id, i) => `<li><b>${slots[i].pos}</b> ${esc(nm(id))}${id === s.captain ? ' (C)' : ''}</li>`).join('')}</ol></div>
       <div><h4>벤치</h4><ul>${s.bench.map(id => `<li>${esc(nm(id))}</li>`).join('')}</ul>
       <h4>전담 키커</h4><p>PK: ${esc(nm(s.pk))} · FK: ${esc(nm(s.fk))} · CK: ${esc(nm(s.corner))}</p></div>
-      <div><h4>팀 지시</h4><ul>${Object.entries(TACTIC_OPTIONS).map(([k, o]) => `<li>${o.label}: <b>${esc((o.opts.find(x => x[0] === s.tactic[k]) || [])[1])}</b></li>`).join('')}</ul></div>
+      <div><h4>전술 유형: ${esc(styleName(s.tactic.style))}</h4>${TACTIC_GROUPS.map(g => `<h5>${g.label}</h5><ul>${Object.entries(TACTIC_OPTIONS).filter(([, o]) => o.group === g.key).map(([k, o]) => `<li>${o.label}: <b>${esc(optLabel(k, s.tactic[k]))}</b></li>`).join('')}</ul>`).join('')}</div>
     </div>`);
 }
 
@@ -574,7 +583,7 @@ function gmFrame() {
     const st = m.stats();
     const row = (l, a, b) => `<div class="strow"><span>${a}</span><label>${l}</label><span>${b}</span><div class="bar"><i style="width:${(Number(a) + Number(b)) ? Number(a) / (Number(a) + Number(b)) * 100 : 50}%;background:${m.teams[0].color}"></i></div></div>`;
     $('#gm-stats').innerHTML = row('점유율 %', st[0].poss, st[1].poss) + row('슈팅', st[0].shots, st[1].shots) + row('유효슈팅', st[0].sot, st[1].sot) + row('패스 성공률 %', Math.round(st[0].passOk / Math.max(1, st[0].passes) * 100), Math.round(st[1].passOk / Math.max(1, st[1].passes) * 100)) + row('코너킥', st[0].corners, st[1].corners) + row('파울', st[0].fouls, st[1].fouls) + row('경고', st[0].yc, st[1].yc) + row('퇴장', st[0].rc, st[1].rc) + row('오프사이드', st[0].offsides, st[1].offsides)
-      + `<div class="tac-sum"><div><b>${esc(m.teams[0].name)}</b> ${esc(tacticSummary({ formation: m.teams[0].formation, tactic: m.teams[0].tactic }))}</div><div><b>${esc(m.teams[1].name)}</b> ${esc(tacticSummary({ formation: m.teams[1].formation, tactic: m.teams[1].tactic }))}</div></div>`;
+      + `<div class="tac-sum"><div><b>${esc(m.teams[0].name)}</b> ${esc(tacticSummary({ formation: m.teams[0].formation, slots: m.teams[0].slots, tactic: m.teams[0].tactic }))}</div><div><b>${esc(m.teams[1].name)}</b> ${esc(tacticSummary({ formation: m.teams[1].formation, slots: m.teams[1].slots, tactic: m.teams[1].tactic }))}</div><div>상성: ${esc(m.teams[0].name)} 기준 ${edgeText(m.teams[0].edge)}</div></div>`;
   }
   if (bannerUntil && performance.now() > bannerUntil) { $('#gm-banner').className = 'banner'; bannerUntil = 0; }
 }
