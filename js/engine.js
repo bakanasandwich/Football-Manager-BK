@@ -753,7 +753,7 @@ export class Match {
       if (dist > 20) w *= (tp.ment > 0 ? 1.2 : 1) * (tp.focus === 'center' ? 1.1 : 1) * (tp.final === 'shoot' ? 1.6 : 1) * (pl.traits.includes('뻥축구러') ? 1.4 : 1);
       if (tp.ment > 0) w *= 1.08;
       if (tp.final === 'shoot') w *= 1.3;
-      let sx = this._xg(u, v) * w * 1.25 / (1 + 0.3 * Math.max(0, crowd(u, v) - 1));
+      let sx = this._xg(u, v) * w * 1.45 / (1 + 0.3 * Math.max(0, crowd(u, v) - 1));
       if (tp.final === 'patient' && this._xg(u, v) < 0.1) sx *= 0.85;
       consider(7.5 * (sx + (1 - sx) * 0.012), 'shoot');
     }
@@ -1204,7 +1204,7 @@ export class Match {
     if (o.tp.style === 'bus' && kind === 'normal') block += 0.12;
     if (t.tp.final === 'shoot' && o.tp.lineBase <= 22 && dist > 16) block -= 0.06;
     block = Math.min(block, 0.55);
-    let pOn = clamp(0.32 + 0.06 * (sk - 4) - 0.008 * Math.max(0, dist - 8) + 0.12 * (cos - 0.7), 0.1, 0.78);
+    let pOn = clamp(0.37 + 0.05 * (sk - 3.5) - 0.008 * Math.max(0, dist - 8) + 0.12 * (cos - 0.7), 0.1, 0.78);
     if (this.weather === 'wind' && dist > 18) pOn -= 0.07;
     if (this.weather === 'rain') pOn -= 0.02;
     if (kind === 'header') pOn -= 0.06;
@@ -1212,7 +1212,7 @@ export class Match {
     if (t.tp.final === 'patient') pOn += 0.06;
     if (o.tp.lineBase <= 22 && dist > 16) pOn -= t.tp.final === 'shoot' ? 0.02 : 0.07;
     const gkS = gk ? this.comp(gk, 'shotStop') + (gk.pos === 'GK' ? 0 : -2) : 0;
-    let pG = clamp(1.1 * Math.exp(-dist / 11.5) * (kind === 'header' ? 0.85 : 1) + 0.035 * (sk - 4) - 0.045 * (gkS - 4), 0.03, 0.88);
+    let pG = clamp(1.85 * Math.exp(-dist / 11.5) * (kind === 'header' ? 0.85 : 1) + 0.03 * (sk - 3.5) - 0.04 * (gkS - 4.5), 0.03, 0.88);
     if (t.tp.final === 'patient') pG += 0.04;
     if (t.tp.style === 'tiki' && dist < 18) pG += 0.03;
     if (!gk) pG = 0.95;
@@ -1435,14 +1435,14 @@ export class Match {
       + (this.teams[def.side].tp.style === 'catenaccio' ? 0.15 : 0)
       - (this.teams[def.side].tp.lineBase >= 41 && this.pu(att) > 50 ? (this.teams[def.side].tp.lineBase >= 47 ? 0.55 : 0.4) : 0);
     const as = this.comp(att, 'dribble') + 0.25 * this.comp(att, 'duel');
-    const pWin = sig((ds - as) * 0.45 + 0.6 + (sliding ? 0.15 : 0));
-    let pf = 0.03 + (sliding ? 0.035 : 0) + (tac === 'hard' ? 0.03 : tac === 'careful' ? -0.015 : 0);
+    const pWin = sig((ds - as) * 0.3 + 0.45 + (sliding ? 0.15 : 0));
+    let pf = 0.025 + (sliding ? 0.03 : 0) + (tac === 'hard' ? 0.03 : tac === 'careful' ? -0.015 : 0);
     pf += (100 - def.mental) * 0.0008 + 0.005 * (this.val(def, 'aggression') - 4);
-    if (def.traits.includes('다혈질')) pf += 0.035;
+    if (def.traits.includes('다혈질')) pf += 0.02;
     def.cool = 1.2;
     const win = this.rng() < pWin;
     if (!win) pf *= 1.25;
-    pf *= 0.4;
+    pf *= 0.32;
     if (this.teams[att.side].tp.final === 'setpiece' && this.pu(att) > 60) pf *= 1.4;
     if (this.pu(att) > BOX_U - 4) pf *= this.teams[def.side].tp.lineBase <= 22 ? 0.1 : 0.17;
     if (def.yellow) pf *= 0.4;
@@ -1482,11 +1482,11 @@ export class Match {
       return;
     }
     const lastMan = au > 80 && Math.abs(av - 34) < 18 && this.onPitch(def.side).filter(p => p !== def && p.pos !== 'GK' && this.pu(p) < L - au).length === 0;
-    let pY = 0.08 + (kind === 'slide' ? 0.1 : 0) + (t.tactic.tackle === 'hard' ? 0.06 : 0) + (100 - def.mental) * 0.002 + (au > 70 ? 0.08 : 0);
-    if (def.traits.includes('다혈질')) pY += 0.1;
+    let pY = 0.05 + (kind === 'slide' ? 0.07 : 0) + (t.tactic.tackle === 'hard' ? 0.06 : 0) + (100 - def.mental) * 0.002 + (au > 70 ? 0.08 : 0);
+    if (def.traits.includes('다혈질')) pY += 0.05;
     if (def.yellow) pY *= 0.45;
-    let pR = 0.003 + (kind === 'slide' ? 0.004 : 0) + (t.tactic.tackle === 'hard' ? 0.004 : 0) + (def.mental < 30 ? 0.01 : 0);
-    if (lastMan && !inBox) pR += 0.12;
+    let pR = 0.002 + (kind === 'slide' ? 0.003 : 0) + (t.tactic.tackle === 'hard' ? 0.004 : 0) + (def.mental < 30 ? 0.01 : 0);
+    if (lastMan && !inBox) pR += 0.08;
     this.shock(att.side, 0); this.pshock(att, -2); this.pshock(def, -2);
     const w = { x: att.x, y: att.y };
     // 부상 (파울 당한 선수)
