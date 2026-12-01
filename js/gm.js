@@ -18,6 +18,8 @@ const S = load(KEY, null) || {
   history: [],
 };
 if (!S.config.etReal) S.config.etReal = 45;
+// 예전 임시 명단(선수01~18)이 저장돼 있으면 실제 명단으로 교체
+if (!S.roster || S.roster.every(p => /^선수\d+$/.test(p.name))) S.roster = JSON.parse(JSON.stringify(DEFAULT_ROSTER));
 if (!S.config.introSec) S.config.introSec = 8;
 if (S.config.weather === undefined) S.config.weather = true;
 S.pred = S.pred || {}; S.predPts = S.predPts || {};

@@ -17,7 +17,7 @@ const COL0 = TEAM_COLORS[(Math.random() * TEAM_COLORS.length) | 0];
 const ME = load(KEY, null) || { cid: randomId(10), name: '', team: '', color: COL0[0], color2: COL0[1], room: '', setup: null, roster: null };
 if (qs.get('room')) ME.room = qs.get('room').toUpperCase();
 if (qs.get('cid')) ME.cid = qs.get('cid');     // 테스트용
-let roster = ME.roster || DEFAULT_ROSTER;
+let roster = ME.roster && !ME.roster.every(p => /^선수\d+$/.test(p.name)) ? ME.roster : DEFAULT_ROSTER;
 let setup = sanitizeSetup(ME.setup, roster);
 const persist = () => { ME.setup = setup; ME.roster = roster; save(KEY, ME); };
 
