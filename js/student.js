@@ -1,6 +1,6 @@
 // ===== Football Manager BK : 학생(감독) 화면 =====
 import { DEFAULT_ROSTER } from './roster.js';
-import { FORMATIONS, TACTIC_OPTIONS, TACTIC_GROUPS, STYLES, STYLE_KEYS, COUNTER_TIPS, TEAM_COLORS, HIDDEN_CARDS, positionFit, fitLabel, POS_LABEL, applyStyle, styleWeak, posFromSpot, validSlots, shapeLabel, slotsOf } from './data.js';
+import { FORMATIONS, TACTIC_OPTIONS, TACTIC_GROUPS, STYLES, STYLE_KEYS, COUNTER_TIPS, TEAM_COLORS, HIDDEN_CARDS, positionFit, fitLabel, POS_LABEL, applyStyle, styleWeak, styleFit, posFromSpot, validSlots, shapeLabel, slotsOf } from './data.js';
 import { posRating, autoLineup } from './engine.js';
 import { ClientNet, randomId, encodeCode } from './net.js';
 import { PitchRenderer, FrameBuffer, fmtClock, periodLabel } from './render.js';
@@ -76,7 +76,7 @@ function onMessage(m) {
     case 'ack': if (m.what === 'setup') { dirty = false; ME.submitted = Date.now(); persist(); renderSaveBar(); } break;
     case 'match': openMatch(m); break;
     case 'f': if (M && M.mid === m.mid) onFrame(m); break;
-    case 'd': if (M && M.mid === m.mid) { if (m.detail) M.detail = m.detail; if (m.stats) M.stats = m.stats; if (xTab !== 'tactic' || !M.detail) renderXPanel(); } break;
+    case 'd': if (M && M.mid === m.mid) { if (m.detail) { M.detail = m.detail; revealCard(); } if (m.stats) M.stats = m.stats; if (xTab !== 'tactic' || !M.detail) renderXPanel(); } break;
     case 'ht': if (M && M.mid === m.mid) { M.ana = m.ana || null; M.htUntil = m.until; showHT(m.until, m.et); } break;
     case 'cmdres': toast(m.msg || (m.ok ? '적용!' : '실패')); if (m.ok && m.kind === 'sub') { M.subOut = null; } renderXPanel(); break;
     case 'end': if (M && M.mid === m.mid) showEnd(m); break;
@@ -260,29 +260,32 @@ function pickPlayer(slot) {
 }
 
 // ----- 전술 (경기 전·경기 중 공용 편집기) -----
-function styleCardsHTML(t) {
-  return `<div class="styles">${STYLE_KEYS.map(k => `<button class="stc ${t.style === k ? 'on' : ''}" data-style="${k}"><b>${STYLES[k].name}</b></button>`).join('')}</div>
+// 선발 라인업과 각 전술 유형의 궁합 (별 1~5)
+function fitStars(style, lineupIds, slots) {
+  if (style === 'balance') return '';
+  const L = (lineupIds || setup.lineup).map((id, i) => ({ pos: (slots || curSlots())[i].pos, player: R(id) }));
+  const f = styleFit(style, L);
+  const n = Math.max(1, Math.min(5, Math.round(f * 5 + 0.5)));
+  return `<span class="stars" title="선수 궁합">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>`;
+}
+function styleCardsHTML(t, lineupIds, slots) {
+  return `<div class="styles">${STYLE_KEYS.map(k => `<button class="stc ${t.style === k ? 'on' : ''}" data-style="${k}"><b>${STYLES[k].name}</b>${fitStars(k, lineupIds, slots)}</button>`).join('')}</div>
     <div class="style-desc"><b>${esc(STYLES[t.style].name)}</b> <button class="info" data-info="style">ⓘ</button><p class="small">${esc(STYLES[t.style].desc)}</p>
-    ${styleStrongWeak(t.style)}</div>`;
+    <p class="small muted">★ = 지금 선발 선수들과 이 전술의 궁합. 선수 강점에 맞는 전술일수록 실력이 잘 나와요.</p></div>`;
 }
-function styleStrongWeak(k) {
-  const s = STYLES[k].strong.map(styleName), w = styleWeak(k).map(styleName);
-  if (!s.length && !w.length) return '<p class="small muted">상성: 특별한 강점·약점 없음</p>';
-  return `<p class="small">💪 강함: ${s.join(', ') || '-'} &nbsp; 😰 약함: ${w.join(', ') || '-'}</p>`;
-}
-function tacticEditorHTML(t, compact) {
+function tacticEditorHTML(t, compact, lineupIds, slots) {
   const groups = TACTIC_GROUPS.map(g => `<h4 class="tg">${g.label}</h4>` + Object.entries(TACTIC_OPTIONS).filter(([, o]) => o.group === g.key).map(([k, o]) => {
     const sel = o.opts.find(x => x[0] === t[k]) || o.opts[0];
     return `<div class="topt ${compact ? 'mini' : ''}"><div class="row between"><b>${o.label}</b><button class="info" data-info="${k}">ⓘ</button></div>
       <div class="seg ${o.opts.length > 4 ? 'many' : ''}">${o.opts.map(([v, l]) => `<button data-k="${k}" data-v="${v}" class="${t[k] === v ? 'on' : ''}">${l}</button>`).join('')}</div>
       ${compact ? '' : `<p class="muted small">${esc(sel[2])}</p>`}</div>`;
   }).join('')).join('');
-  return `<h4 class="tg">📋 전술 유형</h4>${styleCardsHTML(t)}${groups}`;
+  return `<h4 class="tg">📋 전술 유형</h4>${styleCardsHTML(t, lineupIds, slots)}${groups}`;
 }
 function infoSheet(k) {
   if (k === 'style') {
-    openSheet(`<h3>전술 유형</h3><p class="small muted">유형을 고르면 아래 세부 전술이 그 유형의 추천값으로 바뀌어요. 그다음 자유롭게 고칠 수 있어요. 유형끼리는 가위바위보 같은 상성이 있어요!</p>` +
-      STYLE_KEYS.map(s => `<div class="card"><b>${STYLES[s].name}</b><p class="small">${esc(STYLES[s].desc)}</p>${styleStrongWeak(s)}</div>`).join(''));
+    openSheet(`<h3>전술 유형</h3><p class="small muted">유형을 고르면 아래 세부 전술이 그 유형의 추천값으로 바뀌어요. 그다음 자유롭게 고칠 수 있어요.<br>유형끼리는 서로 물고 물리는 상성이 있지만, 세부 전술과 선수 배치로 얼마든지 뒤집을 수 있어요. 어떤 상성인지는 직접 경기하며 알아내 보세요! (하프타임에 힌트가 나와요)</p>` +
+      STYLE_KEYS.map(s => `<div class="card"><b>${STYLES[s].name}</b> ${fitStars(s)}<p class="small">${esc(STYLES[s].desc)}</p></div>`).join(''));
     return;
   }
   const o = TACTIC_OPTIONS[k];
@@ -446,22 +449,34 @@ function renderXPanel() {
   } else if (xTab === 'tactic') {
     const sc = el.scrollTop;
     const forms = [...(validSlots(setup.slots) ? ['커스텀'] : []), ...Object.keys(FORMATIONS)];
-    el.innerHTML = `<div class="row gap wrap"><label>포메이션 <select id="xf">${forms.map(f => `<option value="${f}" ${f === d.formation ? 'selected' : ''}>${f === '커스텀' ? '내 커스텀 ' + shapeLabel(setup.slots) : f}</option>`).join('')}</select></label></div>` + tacticEditorHTML(d.tactic, true);
+    const liveSlots = d.lineup.map((id, i) => ({ pos: (d.players.find(p => p.id === id) || { pos: 'CM' }).pos }));
+    el.innerHTML = `<div class="row gap wrap"><label>포메이션 <select id="xf">${forms.map(f => `<option value="${f}" ${f === d.formation ? 'selected' : ''}>${f === '커스텀' ? '내 커스텀 ' + shapeLabel(setup.slots) : f}</option>`).join('')}</select></label></div>` + tacticEditorHTML(d.tactic, true, d.lineup, liveSlots);
     el.scrollTop = sc;
     $('#xf').onchange = e => { const f = e.target.value; send({ t: 'cmd', mid: M.mid, cmd: { type: 'formation', formation: f, slots: f === '커스텀' ? setup.slots : undefined } }); };
     bindTacticEditor(el, () => d.tactic, (nt) => { send({ t: 'cmd', mid: M.mid, cmd: { type: 'tactic', tactic: nt } }); d.tactic = nt; renderXPanel(); });
   } else if (xTab === 'card') {
-    if (d.hiddenUsed) { el.innerHTML = '<p class="center">🃏 이번 경기의 히든카드를 이미 사용했어요.</p>'; return; }
-    el.innerHTML = `<p class="small">🃏 <b>명장병 히든카드</b> — 경기당 딱 한 번! 결정적인 순간에 쓰세요.</p>` + Object.entries(HIDDEN_CARDS).map(([k, c]) => `
-      <div class="hcard"><b>${c.name}</b><p class="small">${c.desc}</p>
-      ${c.needPlayer ? `<select id="hp-${k}">${onP.map(p => `<option value="${p.id}">${p.pos} ${esc(pinfo(p.id).name)}</option>`).join('')}</select>` : ''}
-      <button class="primary sm" data-card="${k}">사용하기</button></div>`).join('');
-    $$('#x-panel [data-card]').forEach(b => b.onclick = () => {
-      const k = b.dataset.card; const sel = $('#hp-' + k);
-      if (!confirm(`'${HIDDEN_CARDS[k].name}' 카드를 사용할까요? (경기당 1회)`)) return;
-      send({ t: 'cmd', mid: M.mid, cmd: { type: 'hidden', card: k, player: sel ? sel.value : null } });
-    });
+    const c = HIDDEN_CARDS[d.hidden];
+    if (!c) { el.innerHTML = '<p class="muted">카드 정보를 불러오는 중…</p>'; return; }
+    el.innerHTML = `<p class="small">🃏 <b>명장병 카드</b> — 이 카드는 나만 알아요! 경기당 한 번, 원하는 때에 쓰세요.</p>
+      <div class="hcard big ${d.hiddenUsed ? 'used' : ''}"><div class="hc-icon">${c.icon}</div><b>${c.name}</b><p class="small">${c.desc}</p>
+      ${d.hiddenUsed ? '<p class="center"><b>✅ 사용 완료</b></p>' : `${c.needPlayer ? `<select id="hp">${onP.sort((a, b) => a.slot - b.slot).map(p => `<option value="${p.id}">${p.pos} ${esc(pinfo(p.id).name)}</option>`).join('')}</select>` : ''}
+      <button class="primary full" id="hc-use">카드 사용하기</button>`}</div>
+      ${d.buffs && d.buffs.length ? `<p class="small">현재 효과: ${d.buffs.map(b => `${b.amt > 0 ? '🔺' : '🔻'}${b.left}분 남음`).join(' · ')}</p>` : ''}`;
+    const u = $('#hc-use');
+    if (u) u.onclick = () => { if (!confirm(`'${c.name}' 카드를 사용할까요? (경기당 1회)`)) return; const sel = $('#hp'); send({ t: 'cmd', mid: M.mid, cmd: { type: 'hidden', player: sel ? sel.value : null } }); };
   }
+}
+function revealCard() {
+  if (!M || M.side < 0 || M.revealed || !M.detail || !M.detail.hidden || M.detail.hiddenUsed) return;
+  M.revealed = true;
+  const c = HIDDEN_CARDS[M.detail.hidden];
+  const el = $('#x-card');
+  el.innerHTML = `<div class="flip"><div class="flip-inner"><div class="flip-back">🃏<div>명장병</div></div><div class="flip-front"><div class="hc-icon">${c.icon}</div><b>${c.name}</b><p class="small">${c.desc}</p></div></div></div>
+    <p class="small">이번 경기의 명장병 카드! (상대는 몰라요)<br>[히든카드] 탭에서 원하는 때에 한 번 쓸 수 있어요.</p><button class="primary" id="card-ok">확인</button>`;
+  el.classList.add('show');
+  setTimeout(() => el.querySelector('.flip').classList.add('on'), 400);
+  $('#card-ok').onclick = () => el.classList.remove('show');
+  setTimeout(() => el.classList.remove('show'), 9000);
 }
 function statsHTML(st) {
   const t = M.info.teams;

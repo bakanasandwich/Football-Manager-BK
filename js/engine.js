@@ -1,6 +1,6 @@
 // ===== Football Manager BK : 경기 엔진 =====
 // 순수 로직 (DOM 없음). GM이 모든 경기를 시뮬레이션하고 결과 프레임을 학생에게 전송한다.
-import { FORMATIONS, GRADE_RANGE, GRADE_CAP, positionFit, ATTR_KEYS, DEFAULT_TACTIC, STYLES, styleEdge, validSlots } from './data.js';
+import { FORMATIONS, GRADE_RANGE, GRADE_CAP, positionFit, ATTR_KEYS, DEFAULT_TACTIC, STYLES, styleEdge, validSlots, counterScore, styleFit, HIDDEN_CARDS, HIDDEN_KEYS } from './data.js';
 
 export const PITCH_L = 105, PITCH_W = 68;
 const L = PITCH_L, W = PITCH_W, DT = 0.25;
@@ -80,7 +80,7 @@ export function tacticParams(t) {
   const tp = {
     style: t.style, ment: st.ment,
     counter: ['counter', 'catenaccio', 'bus'].includes(t.style),
-    cpress: ['gegen', 'total'].includes(t.style),
+    cpress: t.style === 'gegen',
     lineBase: { vhigh: 47, high: 41, mid: 33, low: 22, vlow: 15 }[t.line] || 33,
     press: t.press, trap: t.trap === 'on',
     dwf: { wide: 0.8, normal: 0.68, narrow: 0.56 }[t.dwidth] || 0.68,
@@ -94,8 +94,8 @@ export function tacticParams(t) {
   };
   if (t.line === 'low' || t.line === 'vlow') tp.defStretch = Math.min(tp.defStretch, t.line === 'vlow' ? 0.55 : 0.62);
   if (t.press === 'strong') tp.drain *= 1.18;
-  if (tp.cpress) tp.drain *= 1.18;
-  if (t.style === 'total') tp.drain *= 1.12;
+  if (tp.cpress) tp.drain *= 1.25;
+  if (t.style === 'total') tp.drain *= 1.04;
   if (t.marking === 'man') tp.drain *= 1.06;
   if (t.tempo === 'fast') tp.drain *= 1.08;
   if (t.style === 'bus') tp.lineBase = Math.min(tp.lineBase, 15);
@@ -136,6 +136,7 @@ export class Match {
     this.players = {};
     this.teams = [this._mkTeam(0, cfg.home), this._mkTeam(1, cfg.away)];
     this.cpressUntil = [-1, -1];
+    for (const [i, c] of [cfg.home, cfg.away].entries()) this.teams[i].hiddenCard = HIDDEN_CARDS[c.hidden] ? c.hidden : HIDDEN_KEYS[(this.rng() * HIDDEN_KEYS.length) | 0];
     this._retac();
     this.period = 1; this.clock = 0; this.added = null; this.totalTime = 0;
     this.state = 'play';         // play | halftime | et_break | pens | finished
@@ -202,7 +203,14 @@ export class Match {
 
   _retac() {
     for (const t of this.teams) t.tp = tacticParams(t.tactic);
-    for (const t of this.teams) t.edge = styleEdge(t.tactic.style, this.teams[1 - t.side].tactic.style);
+    for (const t of this.teams) {
+      const o = this.teams[1 - t.side];
+      t.edge = styleEdge(t.tactic.style, o.tactic.style);
+      t.detail = Math.max(-3, Math.min(3, counterScore(t.tactic, o.tactic).score));
+      t.fit = styleFit(t.tactic.style, t.lineup.map((k, i) => ({ pos: t.slots[i] && t.slots[i].pos, player: k && this.players[k].onPitch ? this.players[k].rp : null })));
+      // 전술 보정 배율 : 유형 상성 ±2%, 세부 전술 상성 최대 ±4.5%, 선수-전술 궁합 ±3%
+      t.tmul = 1 + 0.02 * t.edge + 0.015 * t.detail + 0.06 * (t.fit - 0.5);
+    }
   }
 
   _setDirs() {
@@ -243,10 +251,10 @@ export class Match {
     if (k === 'aggression' && tr.includes('다혈질')) b += 1;
     if (k === 'composure' && tr.includes('강심장')) b += 1;
     for (const e of pl.boosts) if (e.until > this.totalTime && (!e.attrs || e.attrs.has(k))) b += e.amt;
-    for (const e of this.teams[pl.side].effects) if (e.until > this.totalTime && (!e.attrs || e.attrs.has(k))) b += e.amt;
-    let v = Math.min(pl.cur[k] + b, GRADE_CAP[g]);
+    for (const e of this.teams[pl.side].effects) if (e.until > this.totalTime && (!e.attrs || e.attrs.has(k)) && (!e.pos || e.pos.includes(pl.pos))) b += e.amt;
+    let v = Math.max(1, Math.min(pl.cur[k] + b, GRADE_CAP[g]));
     if (!PHYS.has(k)) v *= (GK_ATTRS.has(k) && pl.pos === 'GK') ? 1 : pl.fit;
-    return v * this.cond(pl) * (1 + 0.05 * this.teams[pl.side].edge);
+    return v * this.cond(pl) * this.teams[pl.side].tmul;
   }
   comp(pl, name) {
     const w = COMP[name]; let s = 0;
@@ -319,6 +327,7 @@ export class Match {
       t.slots = (custom ? cmd.slots : FORMATIONS[cmd.formation]).map(s => ({ pos: s.pos, du: s.du, v: s.v }));
       t.lineup = order.slice(0, 11);
       t.lineup.forEach((k, i) => { if (k) { const p = this.players[k]; p.slot = i; p.pos = t.slots[i].pos; p.fit = positionFit(p.rp, p.pos); } });
+      this._retac();
       this._ev('tactic', `${t.name}, 포메이션을 ${cmd.formation}(으)로 변경합니다.`, side);
       return { ok: true };
     }
@@ -368,28 +377,39 @@ export class Match {
       this._ev('sub', `🔁 교체 (${t.name}) : ${o.name} OUT ➜ ${n.name} IN${s.auto ? ' (부상 교체)' : ''}`, side);
     }
     t.pendingSubs = [];
+    this._retac();
   }
 
   useHidden(side, card, playerId) {
-    const t = this.teams[side];
-    if (t.hiddenUsed) return { ok: false, msg: '히든카드는 경기당 한 번만!' };
-    if (this.state !== 'play' && this.state !== 'halftime' && this.state !== 'et_break') return { ok: false };
-    if (card === 'ace') {
+    const t = this.teams[side], o = this.teams[1 - side];
+    if (t.hiddenUsed) return { ok: false, msg: '명장병 카드는 경기당 한 번만!' };
+    if (this.state !== 'play' && this.state !== 'halftime' && this.state !== 'et_break') return { ok: false, msg: '지금은 쓸 수 없어요.' };
+    const key = t.hiddenCard, c = HIDDEN_CARDS[key];
+    const T = this.totalTime, DUR = 600;
+    let who = '';
+    if (key === 'ace') {
       const p = this.players[side + ':' + playerId];
       if (!p || !p.onPitch) return { ok: false, msg: '경기장에 있는 선수를 골라주세요.' };
-      p.boosts.push({ amt: 2, until: this.totalTime + 900, attrs: null });
-      this.pshock(p, 30);
-      this._ev('hidden', `🃏 [명장병 발동] ${t.name} 감독의 히든카드! "${p.name}, 에이스 각성!"`, side, { big: true });
-    } else if (card === 'spirit') {
-      t.effects.push({ amt: 1, until: this.totalTime + 600, attrs: null });
-      for (const p of this.onPitch(side)) p.mental = Math.min(100, p.mental + 35);
-      this._ev('hidden', `🃏 [명장병 발동] ${t.name} 감독의 히든카드! "투혼!" 선수들의 눈빛이 달라집니다!`, side, { big: true });
-    } else if (card === 'wall') {
-      t.effects.push({ amt: 2, until: this.totalTime + 600, attrs: DEF_ATTRS, wall: true });
-      this._ev('hidden', `🃏 [명장병 발동] ${t.name} 감독의 히든카드! "버스 세우기!" 골문 앞에 버스가 섰습니다!`, side, { big: true });
+      p.boosts.push({ amt: 2, until: T + DUR, attrs: null });
+      this.pshock(p, 25); who = ` "${p.name}, 에이스 각성!"`;
+    } else if (key === 'oxygen') {
+      for (const p of this.onPitch(side)) p.stamina = Math.min(p.stMax, p.stamina + p.stMax * 0.2);
+    } else if (key === 'spirit') {
+      for (const p of this.onPitch(side)) p.mental = Math.min(100, p.mental + 30);
+    } else if (key === 'iron') {
+      t.effects.push({ amt: 1, until: T + DUR, attrs: DEF_ATTRS });
+    } else if (key === 'sniper') {
+      t.effects.push({ amt: 2, until: T + DUR, attrs: new Set(['finishing', 'shotPos', 'shotPower', 'longShot', 'volley']), pos: ['ST', 'LW', 'RW', 'CAM'] });
+    } else if (key === 'boo') {
+      for (const p of this.onPitch(o.side)) p.mental = Math.max(0, p.mental - 20);
+    } else if (key === 'mud') {
+      o.effects.push({ amt: -1, until: T + DUR, attrs: new Set(['speed', 'accel']), debuff: true });
+    } else if (key === 'jam') {
+      o.effects.push({ amt: -1, until: T + DUR, attrs: new Set(['groundPass', 'lobPass', 'vision']), debuff: true });
     } else return { ok: false };
     t.hiddenUsed = true;
-    return { ok: true, msg: '히든카드 발동!' };
+    this._ev('hidden', `🃏 [명장병 발동] ${t.name} 감독의 '${c.icon} ${c.name}'!${who}`, side, { big: true, card: key });
+    return { ok: true, msg: `${c.name} 발동!` };
   }
 
   // ===================================================================
@@ -729,7 +749,7 @@ export class Match {
       if (tp.ment > 0) w *= 1.08;
       if (tp.final === 'shoot') w *= 1.3;
       let sx = this._xg(u, v) * w * 1.25 / (1 + 0.3 * Math.max(0, crowd(u, v) - 1));
-      if (tp.final === 'patient' && this._xg(u, v) < 0.12) sx *= 0.75;
+      if (tp.final === 'patient' && this._xg(u, v) < 0.1) sx *= 0.85;
       consider(7.5 * (sx + (1 - sx) * 0.012), 'shoot');
     }
     // 2) 크로스
@@ -849,9 +869,10 @@ export class Match {
     const pu0 = this.pu(pl), rvv = this.pv(r);
     if (o.press === 'strong' && pu0 < 45) p -= (my.passing === 'short' ? 0.07 : my.passing === 'long' ? 0 : 0.035) + (my.focus === 'back' ? 0.04 : 0);
     if (o.press === 'strong' && kind === 'long') p += 0.05;      // 전방 압박 뒷공간
-    if (my.passing === 'long' && kind === 'long') p += 0.07;
+    if (my.passing === 'long' && kind === 'long') p += my.style === 'hoof' ? 0.05 : 0.07;
     if (my.passing === 'short' && kind !== 'long') p += 0.03;
-    if (my.style === 'tiki' && kind !== 'long') p += 0.05;
+    if (my.style === 'tiki' && kind !== 'long') p += 0.07;
+    if (my.style === 'total' && kind !== 'long') p += 0.04;
     if (my.style === 'possession' && kind !== 'long') p += 0.05;
     if (my.focus === 'back' && pu0 < 50 && kind !== 'long' && o.press !== 'strong') p += 0.03;
     if ((o.press === 'own' || o.press === 'hold') && my.passing === 'short' && pu0 < 60) p += 0.04;  // 내려선 상대에겐 점유가 쉽다
@@ -879,10 +900,11 @@ export class Match {
     let p = 0.3 + 0.05 * (sk - 4) + 0.05 * (this.comp(r, 'pace') - defPace) + 0.012 * Math.min(nearD, 12);
     const ot = this.teams[1 - pl.side].tp, mt = t.tp;
     p += { 47: 0.2, 41: 0.13, 33: 0, 22: -0.09, 15: -0.14 }[ot.lineBase] ?? 0;   // 높은 라인 = 뒷공간
-    if (mt.counter && this.counterUntil[pl.side] > this.totalTime) p += ot.ment > 0 ? 0.1 : 0.04;
+    if (mt.counter && this.counterUntil[pl.side] > this.totalTime) p += ot.ment > 0 ? 0.07 : 0.03;
     if (ot.marking === 'man') p += 0.06;
+    if (ot.fbDu >= 15 && Math.abs(this.pv(r) - 34) > 14) p += 0.06;
     if (mt.passing === 'space') p += 0.05;
-    if (mt.style === 'tiki') p += 0.03;
+    if (mt.style === 'tiki') p += 0.07;
     if (pl.traits.includes('몽골인')) p += 0.05;
     const lofted = mt.passing === 'long' || mt.passing === 'space';
     for (const b of this._laneBlockers(pl, tgt.x, tgt.y)) p -= lofted ? 0.03 : 0.09;
@@ -1056,7 +1078,7 @@ export class Match {
     const a = cands.find(o => o.p.side === side), d = cands.find(o => o.p.side !== side);
     if (!a && !d) { this._loose(x, y); return; }
     if (!a || !d) { const w = (a || d).p; this._setOwner(w); if (w.side === side && passer) { this.teams[side].stats.passOk++; } return; }
-    const sa = this.comp(a.p, 'header') - a.d * 0.3 + (this.teams[side].tp.style === 'hoof' ? 0.5 : 0), sd = this.comp(d.p, 'aerialDef') - d.d * 0.3 + (this.teams[d.p.side].tp.marking === 'man' ? 0.25 : 0);
+    const sa = this.comp(a.p, 'header') - a.d * 0.3 + (this.teams[side].tp.style === 'hoof' ? 0.05 : 0), sd = this.comp(d.p, 'aerialDef') - d.d * 0.3 + (this.teams[d.p.side].tp.marking === 'man' ? 0.25 : 0);
     const win = this.rng() < sig((sa - sd) * 0.45) ? a.p : d.p;
     this._injuryCheck([a.p, d.p], 0.0008);
     // 헤딩으로 떨어뜨린 공
@@ -1089,7 +1111,7 @@ export class Match {
     if (ttp.final === 'early' && otp.lineBase >= 41) good += 0.07;
     if (ttp.final === 'high' && otp.marking === 'zonal') good -= 0.04;
     if (lowCross && otp.marking === 'zonal') good += 0.05;
-    if (ttp.style === 'wing' && kind === 'cross') good += 0.04;
+    if (ttp.style === 'wing' && kind === 'cross') good += 0.02;
     if (kind === 'corner_near' && otp.marking === 'zonal') good += 0.05;
     if (kind === 'cross' && this._weakFoot(pl)) good -= 0.07 * WEAK_PEN[pl.rp.weakFoot];
     if (kind !== 'throw') { t.stats.passes++; pl.st.passes++; }
@@ -1177,9 +1199,12 @@ export class Match {
     let pOn = clamp(0.32 + 0.06 * (sk - 4) - 0.008 * Math.max(0, dist - 8) + 0.12 * (cos - 0.7), 0.1, 0.78);
     if (kind === 'header') pOn -= 0.06;
     if (o.tp.style === 'bus') pOn -= 0.04;
+    if (t.tp.final === 'patient') pOn += 0.06;
     if (o.tp.lineBase <= 22 && dist > 16) pOn -= t.tp.final === 'shoot' ? 0.02 : 0.07;
     const gkS = gk ? this.comp(gk, 'shotStop') + (gk.pos === 'GK' ? 0 : -2) : 0;
     let pG = clamp(1.0 * Math.exp(-dist / 11.5) * (kind === 'header' ? 0.85 : 1) + 0.035 * (sk - 4) - 0.045 * (gkS - 4), 0.03, 0.88);
+    if (t.tp.final === 'patient') pG += 0.04;
+    if (t.tp.style === 'tiki' && dist < 18) pG += 0.03;
     if (!gk) pG = 0.95;
     const big = dist < 12 && press === 0;
     this._d('shot_d' + Math.min(30, Math.floor(dist / 5) * 5));
@@ -1594,7 +1619,7 @@ export class Match {
     const t = this.teams[p.side];
     const tp = t.tp;
     const s = t.slots[p.slot] || { du: 15, v: 34, pos: 'CM' };
-    const wall = t.effects.some(e => e.wall && e.until > this.totalTime);
+    const wall = false;
     const lineBase = wall ? 16 : tp.lineBase;
     const ment = tp.ment * 5;
     let defLine, stretch, wf, shift;
@@ -1611,8 +1636,8 @@ export class Match {
       wf = wall ? 0.56 : tp.dwf; shift = 0.32;
     }
     let du = s.du;
-    if (attacking && (s.pos === 'LB' || s.pos === 'RB')) du += tp.fbDu + (tp.style === 'total' ? 4 : 0);
-    if (attacking && tp.style === 'total' && s.pos !== 'GK') du += 3;
+    if (attacking && (s.pos === 'LB' || s.pos === 'RB')) du += tp.fbDu;
+    if (attacking && tp.style === 'total' && s.pos !== 'GK' && !['CB'].includes(s.pos)) du += 2;
     let u = defLine + du * stretch;
     if (!attacking && !kickoff && (tp.counter || tp.defStretch >= 0.9) && s.pos === 'ST') u = Math.max(u, defLine + 34);
     let v = 34 + (s.v - 34) * wf + (ballV - 34) * shift;
@@ -1803,7 +1828,8 @@ export class Match {
     return {
       side, formation: t.formation, tactic: t.tactic, lineup: t.lineup.map(k => k ? this.players[k].id : null),
       bench: t.bench.map(k => this.players[k].id), players: [...t.lineup.filter(Boolean), ...t.bench].map(pl),
-      subsUsed: t.subsUsed, windowsUsed: t.windowsUsed, hiddenUsed: t.hiddenUsed, pending: t.pendingSubs.length,
+      subsUsed: t.subsUsed, windowsUsed: t.windowsUsed, hiddenUsed: t.hiddenUsed, hidden: t.hiddenCard, pending: t.pendingSubs.length,
+      buffs: t.effects.filter(e => e.until > this.totalTime).map(e => ({ amt: e.amt, left: Math.round((e.until - this.totalTime) / 60) })), fit: +t.fit.toFixed(2),
       subbedOff: [...t.subbedOff].map(k => this.players[k].id),
     };
   }

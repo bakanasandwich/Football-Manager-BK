@@ -249,3 +249,17 @@ label.col { display: flex; flex-direction: column; gap: 4px; font-size: 14px; co
 .advice { background: #3a3415; border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
 .center-row { justify-content: center; }
 .ht-box { max-height: 92dvh; overflow: auto; }
+
+.stc { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.stars { font-size: 11px; color: #ffd54f; letter-spacing: 1px; } .stc.on .stars { color: #6d4c00; }
+.hcard.big { text-align: center; padding: 14px; } .hcard.used { opacity: .5; }
+.hc-icon { font-size: 40px; }
+.card-ov { text-align: center; } .card-ov.show { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+.flip { width: 220px; height: 300px; perspective: 900px; }
+.flip-inner { position: relative; width: 100%; height: 100%; transition: transform .8s; transform-style: preserve-3d; }
+.flip.on .flip-inner { transform: rotateY(180deg); }
+.flip-back, .flip-front { position: absolute; inset: 0; backface-visibility: hidden; border-radius: 18px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; }
+.flip-back { background: repeating-linear-gradient(45deg, #311b92 0 12px, #4a148c 12px 24px); font-size: 60px; border: 3px solid var(--accent); }
+.flip-back div { font-size: 20px; font-weight: 800; color: var(--accent); }
+.flip-front { background: linear-gradient(135deg, #4a148c, #1a237e); transform: rotateY(180deg); border: 3px solid var(--accent); }
+.flip-front b { font-size: 22px; margin: 6px 0; }

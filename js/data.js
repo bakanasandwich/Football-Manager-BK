@@ -97,10 +97,16 @@ export const TRAITS = {
 
 // ===== 히든카드 (명장병) : 경기당 1회 =====
 export const HIDDEN_CARDS = {
-  ace: { name: '에이스 각성', desc: '선택한 선수 1명의 모든 능력치가 15분간 등급 한계를 넘어선다 (+2, A는 최대 8).', needPlayer: true },
-  spirit: { name: '투혼', desc: '팀 전원의 멘탈이 회복되고 10분간 모든 능력치 +1.', needPlayer: false },
-  wall: { name: '버스 세우기', desc: '10분간 팀 전체 수비 능력치 +2, 수비라인이 내려간다.', needPlayer: false },
+  ace: { icon: '⭐', name: '에이스 각성', desc: '선택한 우리 선수 1명의 모든 능력치 +2 (10분). 등급 한계를 한 단계 넘을 수 있어요 (A는 최대 8).', needPlayer: true },
+  oxygen: { icon: '🫁', name: '산소 탱크', desc: '우리 팀 전원의 체력을 20% 회복해요.' },
+  spirit: { icon: '🔥', name: '투혼', desc: '우리 팀 전원의 멘탈을 30 회복해요.' },
+  iron: { icon: '🧱', name: '철벽', desc: '10분 동안 우리 팀 수비 능력치(태클·가로채기·마크·골키퍼) +1.' },
+  sniper: { icon: '🎯', name: '골 냄새', desc: '10분 동안 우리 공격진(ST·윙어·CAM)의 슛 능력치 +2.' },
+  boo: { icon: '📢', name: '야유', desc: '상대 팀 전원의 멘탈 -20. 멘탈이 흔들리면 실수와 카드가 늘어요.' },
+  mud: { icon: '🟫', name: '진흙탕', desc: '10분 동안 상대 팀의 속력·가속력 -1.' },
+  jam: { icon: '📡', name: '전술 교란', desc: '10분 동안 상대 팀의 패스 능력치(땅볼패스·로빙패스·시야) -1.' },
 };
+export const HIDDEN_KEYS = Object.keys(HIDDEN_CARDS);
 
 // ===== 포메이션 =====
 // du = 수비라인으로부터의 거리(m, 0~40), v = 0(왼쪽 터치라인) ~ 68(오른쪽). GK는 별도 처리.
@@ -272,6 +278,51 @@ export function applyStyle(styleKey) {
   return { ...DEFAULT_TACTIC, ...(STYLES[styleKey] ? STYLES[styleKey].preset : {}), style: styleKey };
 }
 export function optLabel(k, v) { const o = TACTIC_OPTIONS[k]; const x = o && o.opts.find(z => z[0] === v); return x ? x[1] : v; }
+// 세부 전술 상성 점수 : my 기준 유리한 항목 / 불리한 항목
+export function counterScore(my, opp) {
+  my = { ...DEFAULT_TACTIC, ...my }; opp = { ...DEFAULT_TACTIC, ...opp };
+  const good = [], bad = [];
+  const has = (t, cond) => Object.entries(cond).every(([k, v]) => Array.isArray(v) ? v.includes(t[k]) : t[k] === v);
+  const any = (t, cond) => Object.entries(cond).some(([k, v]) => (Array.isArray(v) ? v : [v]).includes(t[k]));
+  for (const c of COUNTER_TIPS) {
+    if (c.beat) { if (has(opp, c.if) && any(my, c.beat)) good.push(c.text); if (has(my, c.if) && any(opp, c.beat)) bad.push(c.text); }
+    if (c.weak) { if (has(my, c.if) && any(opp, c.weak)) good.push(c.text); if (has(opp, c.if) && any(my, c.weak)) bad.push(c.text); }
+  }
+  return { good, bad, score: good.length - bad.length };
+}
+
+// 전술 유형 ↔ 선발 선수 궁합 (0~1). 선수 강점을 살리는 전술일수록 높음
+const G_AVG = { A: 6.5, B: 4.5, C: 2, Z: 4.2 };
+const FIT_RULES = {
+  possession: [['ALL', ['groundPass', 'composure', 'ballControl']]],
+  gegen: [['ALL', ['stamina', 'aggression', 'accel']]],
+  tiki: [['MF', ['groundPass', 'vision', 'agility']], ['FW', ['ballControl', 'agility']]],
+  wing: [['WIDE', ['crossing', 'speed', 'dribbling']], ['ST', ['jump', 'shotPos']]],
+  hoof: [['ST', ['jump', 'strength', 'HEIGHT']], ['DF', ['lobPass']]],
+  counter: [['FW', ['speed', 'accel', 'finishing']], ['MF', ['vision']]],
+  catenaccio: [['DF', ['marking', 'stand', 'composure']]],
+  bus: [['DF', ['stand', 'strength', 'marking']], ['MF', ['stand', 'intercept']]],
+  total: [['ALL', ['stamina', 'vision', 'ballControl']]],
+};
+const GROUPS = {
+  ALL: p => p !== 'GK', DF: p => ['CB', 'LB', 'RB'].includes(p), MF: p => ['CDM', 'CM', 'CAM', 'LM', 'RM'].includes(p),
+  FW: p => ['ST', 'LW', 'RW'].includes(p), ST: p => p === 'ST' || p === 'CAM', WIDE: p => ['LB', 'RB', 'LM', 'RM', 'LW', 'RW'].includes(p),
+};
+export function styleFit(style, lineup) {
+  // lineup: [{ pos, player }]
+  const rules = FIT_RULES[style];
+  if (!rules) return 0.5;
+  let sum = 0, n = 0;
+  for (const [g, attrs] of rules) {
+    for (const { pos, player } of lineup) {
+      if (!player || !GROUPS[g](pos)) continue;
+      for (const a of attrs) { sum += a === 'HEIGHT' ? ({ A: 6.5, B: 4.5, C: 2 }[player.height] || 4) : (G_AVG[(player.attrs || {})[a] || 'C'] || 2); n++; }
+    }
+  }
+  if (!n) return 0.3;
+  return Math.max(0, Math.min(1, (sum / n - 2.5) / 3.5));
+}
+
 // 세부 옵션끼리의 상성 설명 (툴팁·하프타임 조언용)
 export const COUNTER_TIPS = [
   { if: { press: 'strong' }, beat: { passing: ['long', 'space'] }, text: '강한 압박 ↔ 긴 패스·공간 패스에 뒷공간이 뚫려요' },
@@ -284,6 +335,11 @@ export const COUNTER_TIPS = [
   { if: { marking: 'man' }, beat: { passing: ['space'], tempo: ['fast'] }, text: '대인 방어 ↔ 빠른 침투에 끌려나가요' },
   { if: { marking: 'zonal' }, beat: { final: ['low'] }, text: '지역 방어 ↔ 낮은 크로스(컷백)에 약해요 (높은 크로스는 잘 막아요)' },
   { if: { trap: 'on' }, beat: { passing: ['space'] }, text: '오프사이드 트랩 ↔ 공간 패스: 성공하면 오프사이드, 실패하면 일대일!' },
+  { if: { fbrun: 'high' }, beat: { passing: ['space', 'long'] }, text: '풀백 공격 가담 ↔ 측면 뒷공간 역습에 약해요' },
+  { if: { tempo: 'slow' }, weak: { press: ['own', 'hold'] }, text: '느린 템포 → 내려선 상대를 상대로 실수 없이 공을 돌려요' },
+  { if: { press: ['own', 'hold'] }, beat: { final: ['shoot'] }, text: '수비 지역 압박·자리 지키기 ↔ 중거리슛을 쏠 공간을 내줘요' },
+  { if: { tackle: 'hard' }, beat: { final: ['setpiece'] }, text: '거친 태클 ↔ 세트피스를 노리는 상대에게 프리킥을 헌납해요' },
+  { if: { compact: 'wide' }, beat: { buildup: ['center'], passing: ['short'] }, text: '넓은 공수 간격 ↔ 중앙 짧은 패스에 허리가 뚫려요' },
 ];
 
 export const TEAM_COLORS = [

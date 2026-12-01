@@ -3,6 +3,7 @@ import { DEFAULT_ROSTER } from './roster.js';
 import { FORMATIONS, TACTIC_OPTIONS, TACTIC_GROUPS, DEFAULT_TACTIC, STYLES, STYLE_KEYS, applyStyle, slotsOf, optLabel, TEAM_COLORS, ATTR_GROUPS, ATTR_KEYS, POSITIONS, TRAITS, HEIGHTS, BUILDS, FEET, WEAK_FOOT, ATTR_FROM_KR } from './data.js';
 import { Match, autoLineup } from './engine.js';
 import { HostNet, randomRoom, randomId, decodeCode } from './net.js';
+import { rosterToCSV, parseTable, tableToRoster } from './rosterio.js';
 import { createTournament, currentMatches, roundDone, advanceRound, standings, recordResult, qualifiers, allMatches } from './tournament.js';
 import { PitchRenderer, toPos, fmtClock, periodLabel, contrast } from './render.js';
 import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, defaultSetup, tacticSummary, gradeBadge, matchupNotes, styleName, formationLabel, edgeText } from './common.js';
@@ -412,7 +413,7 @@ function renderRoster() {
   $('#roster').innerHTML = `
     <div class="card">
       <div class="row between"><h3>동아리 선수 명단 (${S.roster.length}명)</h3>
-        <div class="row gap"><button id="r-push" class="primary sm">학생들에게 반영</button><button id="r-import" class="sm">텍스트로 가져오기</button><button id="r-export" class="sm">내보내기</button><button id="r-reset" class="sm danger">기본값</button></div></div>
+        <div class="row gap"><button id="r-push" class="primary sm">학생들에게 반영</button><button id="r-tpl" class="sm">📥 엑셀 양식 받기</button><button id="r-import" class="sm">📤 표 붙여넣기/파일</button><button id="r-export" class="sm">내보내기</button><button id="r-reset" class="sm danger">기본값</button></div></div>
       <p class="muted small">포지션은 쉼표로 구분 (첫 번째가 주포지션): ${POSITIONS.join(' ')} · 특성: ${Object.keys(TRAITS).join(', ')}</p>
       <table class="tbl roster"><thead><tr><th>번호</th><th>이름</th><th>포지션</th><th>신장</th><th>체격</th><th>주발</th><th>약발</th><th>특성</th><th></th></tr></thead><tbody>${rows}</tbody></table>
     </div>`;
@@ -428,9 +429,26 @@ function renderRoster() {
   $('#r-push').onclick = () => { for (const c of S.order) if (!S.participants[c].ai) send(c, { t: 'roster', roster: S.roster }); toast('명단을 학생들에게 보냈어요'); };
   $('#r-export').onclick = () => modal(`<h3>명단 내보내기 (JSON)</h3><textarea rows="18" class="full mono">${esc(JSON.stringify(S.roster, null, 1))}</textarea>`);
   $('#r-reset').onclick = () => { if (confirm('기본(임시) 명단으로 되돌릴까요?')) { S.roster = JSON.parse(JSON.stringify(DEFAULT_ROSTER)); persist(); renderRoster(); } };
-  $('#r-import').onclick = () => modal(`<h3>명단 가져오기</h3><p class="muted small">JSON 배열을 붙여넣으세요. (내보내기 형식과 동일)</p><textarea id="rin" rows="14" class="full mono"></textarea><button id="rgo" class="primary mt">가져오기</button>`, () => {
+  $('#r-tpl').onclick = () => {
+    const blob = new Blob([rosterToCSV(S.roster)], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '선수명단_양식.csv'; a.click();
+  };
+  $('#r-import').onclick = () => modal(`<h3>명단 가져오기</h3>
+    <p class="small">엑셀·구글시트에서 <b>머리글까지 포함해 표 전체를 복사</b>한 뒤 아래에 붙여넣거나, CSV 파일을 선택하세요. (내보내기한 JSON도 가능)</p>
+    <input type="file" id="rfile" accept=".csv,.tsv,.txt,.json"><textarea id="rin" rows="12" class="full mono mt" placeholder="번호	이름	포지션	신장	..."></textarea>
+    <div id="rprev" class="small"></div><button id="rgo" class="primary mt">가져오기</button>`, () => {
+    $('#rfile').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(t => { $('#rin').value = t; }); };
     $('#rgo').onclick = () => {
-      try { const arr = JSON.parse($('#rin').value); if (!Array.isArray(arr) || !arr.length) throw 0; S.roster = arr.map(normalizePlayer); persist(); closeModal(); renderRoster(); toast(`${arr.length}명 가져옴`); } catch (e) { toast('형식이 올바르지 않아요'); }
+      const txt = $('#rin').value.trim();
+      try {
+        let roster, warnings = [];
+        if (txt.startsWith('[')) roster = JSON.parse(txt).map(normalizePlayer);
+        else ({ roster, warnings } = tableToRoster(parseTable(txt)));
+        if (!roster.length) throw new Error('선수가 없어요');
+        S.roster = roster; persist(); renderRoster();
+        if (warnings.length) modal(`<h3>✅ ${roster.length}명 가져옴</h3><p class="small">확인이 필요한 부분:</p><ul class="small">${warnings.slice(0, 40).map(w => `<li>${esc(w)}</li>`).join('')}</ul>`);
+        else { closeModal(); toast(`${roster.length}명 가져옴`); }
+      } catch (e) { $('#rprev').innerHTML = `<span class="warn">읽을 수 없어요: ${esc(e.message || e)}</span>`; }
     };
   });
 }
