@@ -1202,7 +1202,7 @@ export class Match {
     if (t.tp.final === 'patient') pOn += 0.06;
     if (o.tp.lineBase <= 22 && dist > 16) pOn -= t.tp.final === 'shoot' ? 0.02 : 0.07;
     const gkS = gk ? this.comp(gk, 'shotStop') + (gk.pos === 'GK' ? 0 : -2) : 0;
-    let pG = clamp(1.0 * Math.exp(-dist / 11.5) * (kind === 'header' ? 0.85 : 1) + 0.035 * (sk - 4) - 0.045 * (gkS - 4), 0.03, 0.88);
+    let pG = clamp(1.1 * Math.exp(-dist / 11.5) * (kind === 'header' ? 0.85 : 1) + 0.035 * (sk - 4) - 0.045 * (gkS - 4), 0.03, 0.88);
     if (t.tp.final === 'patient') pG += 0.04;
     if (t.tp.style === 'tiki' && dist < 18) pG += 0.03;
     if (!gk) pG = 0.95;
