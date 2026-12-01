@@ -210,7 +210,7 @@ export class Match {
       t.detail = Math.max(-3, Math.min(3, counterScore(t.tactic, o.tactic).score));
       t.fit = styleFit(t.tactic.style, t.lineup.map((k, i) => ({ pos: t.slots[i] && t.slots[i].pos, player: k && this.players[k].onPitch ? this.players[k].rp : null })));
       // 전술 보정 배율 : 유형 상성 ±2%, 세부 전술 상성 최대 ±4.5%, 선수-전술 궁합 ±3%
-      t.tmul = 1 + 0.02 * t.edge + 0.015 * t.detail + 0.06 * (t.fit - 0.5);
+      t.tmul = (1 + 0.02 * t.edge + 0.015 * t.detail + 0.06 * (t.fit - 0.5)) * (t.bonus || 1);
     }
   }
 

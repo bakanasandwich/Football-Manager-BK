@@ -4,6 +4,7 @@ import { FORMATIONS, TACTIC_OPTIONS, TACTIC_GROUPS, DEFAULT_TACTIC, STYLES, STYL
 import { Match, autoLineup } from './engine.js';
 import { HostNet, randomRoom, randomId, decodeCode } from './net.js';
 import { rosterToCSV, parseTable, tableToRoster } from './rosterio.js';
+import { makeAISetup, aiManage } from './ai.js';
 import { createTournament, currentMatches, roundDone, advanceRound, standings, recordResult, qualifiers, allMatches } from './tournament.js';
 import { PitchRenderer, toPos, fmtClock, periodLabel, contrast, Replay } from './render.js';
 import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, defaultSetup, tacticSummary, gradeBadge, matchupNotes, styleName, formationLabel, edgeText } from './common.js';
@@ -36,10 +37,10 @@ function pName(cid) { const p = teamOf(cid); return p ? p.team || p.name : '?'; 
 function aiParticipant(i) {
   const forms = Object.keys(FORMATIONS);
   const f = forms[(Math.random() * forms.length) | 0];
-  const t = applyStyle(STYLE_KEYS[(Math.random() * STYLE_KEYS.length) | 0]);
+  const ai = makeAISetup(S.roster, 3);
   const cid = 'ai-' + randomId(6);
   const col = TEAM_COLORS[(S.order.length) % TEAM_COLORS.length];
-  S.participants[cid] = { cid, name: `AI 감독 ${i}`, team: `AI FC ${i}`, color: col[0], color2: col[1], ai: true, setup: { ...defaultSetup(S.roster, f), tactic: t }, submittedAt: Date.now() };
+  S.participants[cid] = { cid, name: `AI 감독 ${i}`, team: `AI FC ${i}`, color: col[0], color2: col[1], ai: true, setup: ai, submittedAt: Date.now() };
   S.order.push(cid);
 }
 
@@ -78,6 +79,7 @@ function onMessage(cid, msg, via, reply) {
       const w = { t: 'welcome', cid, room: S.room, roster: S.roster, config: S.config };
       reply ? reply(w) : send(cid, w);
       sendState(cid);
+      setTimeout(broadcastState, 300);
       // 진행 중인 경기가 있으면 다시 합류
       for (const r of Object.values(runners)) if (!r.done && (r.home === cid || r.away === cid)) send(cid, r.startMsg(cid));
       renderAll();
@@ -118,6 +120,25 @@ function onMessage(cid, msg, via, reply) {
       break;
     }
     case 'ping': break;
+    case 'challenge': {
+      const to = msg.to, T = S.participants[to];
+      if (!p || !T || to === cid) return;
+      if (busy(cid) || busy(to)) return send(cid, { t: 'ack', what: 'challenge', ok: false, msg: '지금 경기 중인 팀이 있어요.' });
+      if (T.ai) { startFriendly(cid, to, true); return send(cid, { t: 'ack', what: 'challenge', ok: true, msg: `${T.team}와(과) 친선전 시작!` }); }
+      if (!net || !net.connected(to)) return send(cid, { t: 'ack', what: 'challenge', ok: false, msg: '상대가 접속해 있지 않아요.' });
+      pendingCh[to] = { from: cid, at: Date.now() };
+      send(to, { t: 'challenge', from: cid, team: p.team, name: p.name });
+      send(cid, { t: 'ack', what: 'challenge', ok: true, msg: `${T.team}에게 친선전을 신청했어요. 응답을 기다리는 중…` });
+      break;
+    }
+    case 'chReply': {
+      const pc = pendingCh[cid];
+      if (!pc || pc.from !== msg.from || Date.now() - pc.at > 60000) return;
+      delete pendingCh[cid];
+      if (msg.ok && !busy(cid) && !busy(pc.from)) startFriendly(pc.from, cid, true);
+      else send(pc.from, { t: 'ack', what: 'challenge', ok: false, msg: `${p ? p.team : '상대'}이(가) 친선전을 거절했어요.` });
+      break;
+    }
     case 'react': {
       const r = runners[msg.mid];
       if (!r || !REACTS.includes(msg.e)) return;
@@ -140,6 +161,8 @@ function onMessage(cid, msg, via, reply) {
 }
 
 // 학생에게 보내는 대회 상태
+const pendingCh = {};
+function busy(cid) { return Object.values(runners).some(r => !r.done && (r.home === cid || r.away === cid)); }
 function canPredict(cid, mid) {
   const T = S.tournament; if (!T) return false;
   const m = currentMatches(T).find(x => x.id === mid);
@@ -197,7 +220,7 @@ function computeAwards() {
 
 function stateFor(cid) {
   const T = S.tournament;
-  const teams = Object.fromEntries(S.order.map(c => { const p = S.participants[c]; return [c, { name: p.name, team: p.team, color: p.color, color2: p.color2, ai: !!p.ai }]; }));
+  const teams = Object.fromEntries(S.order.map(c => { const p = S.participants[c]; return [c, { name: p.name, team: p.team, color: p.color, color2: p.color2, ai: !!p.ai, online: !!p.ai || !!(net && net.connected(c)), busy: busy(c) }]; }));
   let my = null;
   if (T) {
     const cur = currentMatches(T);
@@ -298,7 +321,10 @@ class Runner {
       }
     }
     if (now - this.lastFrame > 200) { this.lastFrame = now; this.sendFrame(); }
-    if (now - this.lastDetail > 1000) { this.lastDetail = now; this.sendDetail(); }
+    if (now - this.lastDetail > 1000) {
+      this.lastDetail = now; this.sendDetail();
+      [this.home, this.away].forEach((c, side) => { if (S.participants[c] && S.participants[c].ai) aiManage(m, side, 3); });
+    }
   }
   speed(now) {
     const m = this.match;
@@ -383,12 +409,14 @@ function startRound() {
   renderAll(); broadcastState();
 }
 
-function startFriendly(h, a) {
+function startFriendly(h, a, quiet) {
   const id = 'F' + Date.now().toString(36);
   runners[id] = new Runner({ id, home: h, away: a, stage: 'group', label: '친선 경기' });
   runners[id].friendly = true;
   for (const c of runners[id].recipients()) send(c, runners[id].startMsg(c));
-  viewId = id; setTab('live'); renderAll();
+  const otherLive = Object.values(runners).some(r => !r.done && !r.friendly);
+  if (!quiet || !otherLive) { viewId = id; if (!quiet) setTab('live'); }
+  renderAll(); broadcastState();
 }
 
 // GM 루프 (탭이 백그라운드여도 멈추지 않도록 워커 타이머 사용)
@@ -682,6 +710,15 @@ function renderLiveList() {
 }
 let lastEvLen = -1, lastViewForEv = null, bannerUntil = 0;
 const gmReplayQueue = []; let gmReplay = null;
+let tts = false;
+function speak(e) {
+  if (!tts || !window.speechSynthesis) return;
+  if (!e.big && !['goal', 'save', 'post', 'chance'].includes(e.type)) return;
+  const txt = e.text.replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\uFE0F]/gu, '').replace(/\(.*?\)/g, '').trim();
+  if (speechSynthesis.pending) speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(txt); u.lang = 'ko-KR'; u.rate = e.type === 'goal' ? 1.15 : 1.05; u.pitch = e.type === 'goal' ? 1.3 : 1;
+  speechSynthesis.speak(u);
+}
 function introHTML(teams, secs) {
   const card = (t) => `<div class="intro-team" style="--c:${t.color};--c2:${contrast(t.color)}">
     <div class="it-head">${esc(t.name)}<small>${esc(t.manager)} 감독 · ${esc(t.formation)}</small></div>
@@ -742,6 +779,7 @@ function gmFrame() {
     <div class="sb-team" style="--c:${m.teams[1].color};--c2:${contrast(m.teams[1].color)}">${esc(m.teams[1].name)}</div>
     <div class="sb-clock">${periodLabel(m.period, m.state)} ${m.state === 'play' ? fmtClock(m.clockSec()) : ''} ${sp > 15 && m.state === 'play' ? '<span class="ff">⏩</span>' : ''}${r.htUntil ? ` · 후반까지 ${Math.max(0, Math.ceil((r.htUntil - performance.now()) / 1000))}초` : ''}</div>`;
   if (lastEvLen !== m.events.length || lastViewForEv !== viewId) {
+    if (lastViewForEv === viewId && lastEvLen >= 0) for (const e of m.events.slice(lastEvLen)) speak(e);
     lastEvLen = m.events.length; lastViewForEv = viewId;
     const evs = m.events.slice(-40).reverse();
     $('#gm-feed').innerHTML = evs.map(e => `<div class="ev ev-${e.type} ${e.big ? 'big' : ''} ${e.cancelled ? 'cancelled' : ''}"><span class="min">${e.min}</span>${e.side >= 0 ? `<span class="swatch" style="background:${m.teams[e.side].color}"></span>` : ''}${esc(e.text)}</div>`).join('');
@@ -782,6 +820,7 @@ window.addEventListener('DOMContentLoaded', () => {
   $('#btn-full').onclick = () => { const el = $('#live-main'); if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen && el.requestFullscreen(); setTimeout(() => renderer && renderer.resize(), 200); };
   $('#btn-pause').onclick = () => { paused = !paused; $('#btn-pause').textContent = paused ? '▶ 재개' : '⏸ 일시정지'; };
   $('#btn-speed').onclick = () => { speedMul = speedMul === 1 ? 2 : speedMul === 2 ? 0.5 : 1; $('#btn-speed').textContent = `속도 x${speedMul}`; };
+  $('#btn-tts').onclick = () => { tts = !tts; $('#btn-tts').textContent = tts ? '🔊 음성 중계 ON' : '🔇 음성 중계'; if (tts && window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance('음성 중계를 시작합니다')); };
   $('#btn-skipht').onclick = () => { const r = runners[viewId]; if (r && r.htUntil) r.htUntil = performance.now(); };
   window.addEventListener('resize', () => renderer && renderer.resize());
   document.addEventListener('fullscreenchange', () => setTimeout(() => renderer && renderer.resize(), 100));
@@ -815,6 +854,8 @@ const HELP = `<h2>📖 진행 가이드</h2>
 <li><b>인터넷이 불안정할 때</b>: 학생 화면 아래의 [전술 코드]를 카톡으로 받아 [참가자] → 코드 입력. 경기는 프로젝터 화면으로 함께 봅니다.</li>
 <li>접속 경로 표시: <b>P2P</b>(학생 폰과 직접 연결) / <b>릴레이</b>(인터넷 중계 서버). 둘 중 하나만 초록색이어도 됩니다.</li>
 <li>중계 화면: ⛶ 전체화면, ⏸ 일시정지, 속도 조절, 하프타임 건너뛰기.</li>
+<li><b>🔊 음성 중계</b>: 중계 화면에서 켜면 골·선방 등 주요 장면을 한국어 음성으로 읽어줘요 (교실 스피커 연결 추천).</li>
+<li><b>가벼운 모드</b>: 학생이 [대회] 탭에서 다른 팀에게 <b>🤝 친선전</b>을 신청할 수 있어요 (이 GM 화면이 자동 진행, 대회 기록 제외). <b>🤖 AI 챌린지</b>는 학생 폰 안에서 혼자 돌아가서 GM·인터넷이 없어도 돼요 (Lv.1~5). 대회 경기가 시작되면 AI 챌린지는 자동 중단됩니다.</li>
 </ul>
 <h3>경기 규칙</h3>
 <p class="small">FIFA 규칙 기반: 오프사이드 · 파울/프리킥/페널티킥 · 경고 누적 퇴장/다이렉트 퇴장 · 부상 · 5명 교체(3번의 기회) · VAR(득점·PK·레드카드 확인) · 골라인 판독기 · 낮은 확률의 오심 · 추가시간 · 토너먼트는 연장전과 승부차기.</p>`;

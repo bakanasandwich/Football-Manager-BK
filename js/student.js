@@ -3,6 +3,8 @@ import { DEFAULT_ROSTER } from './roster.js';
 import { FORMATIONS, TACTIC_OPTIONS, TACTIC_GROUPS, STYLES, STYLE_KEYS, COUNTER_TIPS, TEAM_COLORS, HIDDEN_CARDS, positionFit, fitLabel, POS_LABEL, applyStyle, styleWeak, styleFit, posFromSpot, validSlots, shapeLabel, slotsOf } from './data.js';
 import { posRating, autoLineup } from './engine.js';
 import { ClientNet, randomId, encodeCode } from './net.js';
+import { LocalGame } from './solo.js';
+import { AI_LEVELS } from './ai.js';
 import { PitchRenderer, FrameBuffer, fmtClock, periodLabel, contrast, Replay } from './render.js';
 import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, tacticSummary, formationLabel, styleName, edgeText } from './common.js';
 
@@ -21,6 +23,7 @@ let state = null;             // 대회 상태
 let liveList = [];
 let M = null;                 // 진행 중인 경기 보기
 let dirty = false, sentAt = 0;
+let solo = null;               // 1인 모드 경기
 
 // ---------------------------------------------------------------- 입장
 function renderJoin() {
@@ -38,6 +41,13 @@ function renderJoin() {
     if (ME.room.length !== 4) return toast('방 코드 4자리를 입력하세요');
     if (!ME.name) return toast('이름을 입력하세요');
     persist(); offline = false; enterMain(); connect();
+  };
+  $('#j-solo').onclick = () => {
+    ME.name = $('#j-name').value.trim() || ME.name || '감독';
+    ME.team = $('#j-team').value.trim() || ME.team || ME.name + ' FC';
+    ME.self = $('#j-self').value || ME.self || null;
+    persist(); offline = true; enterMain(); showTab('cup');
+    $('#m-conn').textContent = '🤖 1인 모드';
   };
   $('#j-offline').onclick = () => {
     ME.name = $('#j-name').value.trim() || ME.name || '감독';
@@ -63,7 +73,11 @@ function onStatus(s) {
   renderSaveBar();
 }
 
-function send(m) { return net ? net.send(m) : false; }
+function send(m) {
+  if (solo && !solo.done && m.t === 'cmd' && m.mid === solo.id) { solo.handle(m); return true; }
+  if (solo && !solo.done && m.t === 'react') return true;
+  return net ? net.send(m) : false;
+}
 
 function onMessage(m) {
   switch (m.t) {
@@ -75,8 +89,16 @@ function onMessage(m) {
     case 'roster': roster = m.roster; setup = sanitizeSetup(setup, roster); persist(); renderMainTabs(); toast('선수 명단이 업데이트되었어요'); break;
     case 'state': state = m; liveList = m.live || liveList; renderNext(); if (curTab === 'cup') renderCup(); break;
     case 'live': liveList = m.live; if (curTab === 'cup') renderCup(); if (M && M.side < 0) renderSpec(); break;
-    case 'ack': if (m.what === 'predict') { toast(m.msg); break; } if (m.what === 'setup') { dirty = false; ME.submitted = Date.now(); persist(); renderSaveBar(); } break;
-    case 'match': openMatch(m); break;
+    case 'ack': if (m.what === 'predict' || m.what === 'challenge') { toast(m.msg); break; } if (m.what === 'setup') { dirty = false; ME.submitted = Date.now(); persist(); renderSaveBar(); } break;
+    case 'match':
+      if (solo && !solo.done && m.mid !== solo.id) { solo.stop(); solo = null; toast('선생님이 경기를 시작했어요! AI 챌린지는 중단됩니다.'); }
+      openMatch(m); break;
+    case 'challenge':
+      openSheet(`<h3>🤝 친선전 신청!</h3><p><b>${esc(m.team)}</b> (${esc(m.name)} 감독)이 친선전을 신청했어요.</p><p class="small muted">결과는 대회 기록에 들어가지 않아요. 지금 내 전술로 바로 경기합니다.</p>
+        <div class="row gap"><button id="ch-yes" class="primary grow">수락</button><button id="ch-no" class="grow">거절</button></div>`);
+      $('#ch-yes').onclick = () => { send({ t: 'chReply', from: m.from, ok: true }); closeSheet(); };
+      $('#ch-no').onclick = () => { send({ t: 'chReply', from: m.from, ok: false }); closeSheet(); };
+      break;
     case 'f': if (M && M.mid === m.mid) onFrame(m); break;
     case 'd': if (M && M.mid === m.mid) { if (m.detail) { M.detail = m.detail; revealCard(); } if (m.stats) M.stats = m.stats; if (xTab !== 'tactic' || !M.detail) renderXPanel(); } break;
     case 'ht': if (M && M.mid === m.mid) { M.ana = m.ana || null; M.htUntil = m.until; showHT(m.until, m.et); } break;
@@ -335,7 +357,7 @@ function renderNext() {
 }
 function renderCup() {
   const el = $('#tab-cup');
-  if (!state || !state.tournament) { el.innerHTML = `<h3>대회</h3><p class="muted">선생님이 조 추첨을 하면 여기에 대진표가 나와요.</p>${liveHTML()}`; bindLive(); return; }
+  if (!state || !state.tournament) { el.innerHTML = `${modesHTML()}<h3>대회</h3><p class="muted">${offline ? '1인 모드에서는 AI 챌린지를 즐겨보세요!' : '선생님이 조 추첨을 하면 여기에 대진표가 나와요.'}</p>${liveHTML()}`; bindLive(); bindModes(); return; }
   const T = state.tournament, teams = state.teams;
   const tag = c => { const t = teams[c] || {}; return `<span class="swatch" style="background:${esc(t.color)}"></span>${esc(t.team || '?')}${c === ME.cid ? ' <b class="me">(나)</b>' : ''}`; };
   const groups = T.groups.map(g => `<div class="card"><h4>${g.name}조</h4><table class="tbl small"><thead><tr><th></th><th>팀</th><th>승</th><th>무</th><th>패</th><th>득실</th><th>점</th></tr></thead><tbody>
@@ -343,10 +365,37 @@ function renderCup() {
   const ko = T.knockout ? `<div class="card"><h4>토너먼트</h4>${T.knockout.rounds.map((r, i) => `<div class="kround"><b>${T.knockout.names[i]}</b>${r.map(m => `<div class="kmatch">${tag(m.home)} <b>${m.res ? m.res.hs + ':' + m.res.as : 'vs'}</b> ${tag(m.away)}${m.res && m.res.pens ? ` <small>(PK ${m.res.pens[0]}:${m.res.pens[1]})</small>` : ''}</div>`).join('')}</div>`).join('')}</div>` : '';
   const champ = T.champion ? `<div class="card champion"><div class="trophy">🏆</div><h3>우승 ${tag(T.champion)}</h3></div>` : '';
   const results = T.results.slice().reverse().slice(0, 12).map(m => `<div class="kmatch small">${esc(m.label)} · ${tag(m.home)} <b>${m.res.hs}:${m.res.as}</b> ${tag(m.away)}</div>`).join('');
-  el.innerHTML = `${awardsHTML()}${champ}${predHTML()}${liveHTML()}${ko}${groups}<div class="card"><h4>최근 결과</h4>${results || '<p class="muted small">아직 없음</p>'}</div>`;
-  bindPred();
+  el.innerHTML = `${awardsHTML()}${champ}${predHTML()}${liveHTML()}${modesHTML()}${ko}${groups}<div class="card"><h4>최근 결과</h4>${results || '<p class="muted small">아직 없음</p>'}</div>`;
+  bindPred(); bindModes();
   bindLive();
 }
+// ----- 가벼운 모드: AI 챌린지 / 친선전 -----
+function modesHTML() {
+  const cleared = ME.ladder || 0;
+  const lv = AI_LEVELS.map(l => {
+    const lock = l.key > cleared + 1;
+    return `<button class="lvl ${l.key <= cleared ? 'clear' : ''}" data-lv="${l.key}" ${lock ? 'disabled' : ''}><span class="lv-ic">${lock ? '🔒' : l.icon}</span><b>Lv.${l.key} ${l.name}</b><small>${l.key <= cleared ? '✅ 클리어' : esc(l.desc)}</small></button>`;
+  }).join('');
+  let fr = '';
+  if (!offline && state && state.teams) {
+    const others = Object.entries(state.teams).filter(([c, t]) => c !== ME.cid && t.online);
+    fr = `<div class="card"><h4>🤝 친선전 신청 <small class="muted">대회 기록에 안 들어가요</small></h4>${others.length ? others.map(([c, t]) => `<button class="lv" data-ch="${c}" ${t.busy ? 'disabled' : ''}><span class="swatch" style="background:${esc(t.color)}"></span>${esc(t.team)} <small class="muted">${t.ai ? '🤖 AI' : esc(t.name) + ' 감독'}${t.busy ? ' · 경기 중' : ''}</small></button>`).join('') : '<p class="small muted">지금 신청할 수 있는 팀이 없어요.</p>'}</div>`;
+  }
+  return `<div class="card"><h4>🤖 AI 챌린지 <small class="muted">내 전술로 AI 감독과 1:1 (인터넷 없이도 OK)</small></h4>
+    <div class="lvls">${lv}</div>
+    <div class="row gap mt small"><label>경기 길이 <select id="solo-len"><option value="90">짧게 (약 4분)</option><option value="130" selected>보통 (약 5분)</option><option value="180">길게 (약 7분)</option></select></label></div></div>${fr}`;
+}
+function bindModes() {
+  $$('[data-lv]').forEach(b => b.onclick = () => startSolo(+b.dataset.lv));
+  $$('[data-ch]').forEach(b => b.onclick = () => { if (confirm('친선전을 신청할까요?')) send({ t: 'challenge', to: b.dataset.ch }); });
+}
+function startSolo(level) {
+  if (M && !solo) return toast('지금 진행 중인 경기가 있어요.');
+  const len = +(($('#solo-len') || {}).value || 130);
+  solo = new LocalGame({ roster, setup, me: ME, level, halfReal: len, htReal: 25, onMessage });
+  solo.start();
+}
+
 function predHTML() {
   const P = state && state.pred; if (!P) return '';
   const T = state.teams || {};
@@ -587,8 +636,15 @@ function showEnd(m) {
   const win = me >= 0 && ((me === 0 && (a > b || (m.res.pens && m.res.pens[0] > m.res.pens[1]))) || (me === 1 && (b > a || (m.res.pens && m.res.pens[1] > m.res.pens[0]))));
   const draw = a === b && !m.res.pens;
   const title = me < 0 ? '경기 종료' : win ? '🎉 승리!' : draw ? '🤝 무승부' : '😢 패배';
+  let soloMsg = '';
+  if (m.solo) {
+    if (m.solo.win && m.solo.level > (ME.ladder || 0)) { ME.ladder = m.solo.level; persist(); soloMsg = m.solo.level < 5 ? `🔓 Lv.${m.solo.level} 클리어! Lv.${m.solo.level + 1} 해금!` : '👑 레전드를 꺾었어요! 당신이 진짜 명장!'; }
+    else if (m.solo.win) soloMsg = '✅ 다시 한 번 승리!';
+    else soloMsg = '💡 전술·선수 배치를 바꿔서 다시 도전해 보세요. 하프타임 분석을 참고!';
+    solo = null;
+  }
   const mine = m.ratings.filter(r => me < 0 || r.side === me).slice(0, 11);
-  el.innerHTML = `<div class="end-box"><h2>${title}</h2>
+  el.innerHTML = `<div class="end-box"><h2>${title}</h2>${soloMsg ? `<div class="mom">${soloMsg}</div>` : ''}
     <div class="end-score"><span>${esc(m.names[0])}</span><b>${a} : ${b}</b><span>${esc(m.names[1])}</span></div>
     ${m.res.pens ? `<div class="center">승부차기 ${m.res.pens[0]} : ${m.res.pens[1]}</div>` : ''}
     ${m.mom ? `<div class="mom">⭐ 경기 MVP: <b>${esc(m.mom.name)}</b> (${esc(m.names[m.mom.side])}) 평점 ${m.mom.rt}</div>` : ''}
