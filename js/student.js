@@ -598,7 +598,7 @@ export function shortLabel(e) {
   if (e.type === 'red') return '🟥 퇴장!';
   if (e.type === 'var') return t.includes('취소') ? '❌ VAR: 판정 번복!' : t.includes('판독 중') ? '📺 VAR 판독 중…' : t.includes('번복') ? '📺 VAR: 판정 번복!' : '📺 VAR 확인 완료';
   if (e.type === 'wrongcall') return '😮 오심 논란!';
-  if (e.type === 'hidden') return '🃏 히든카드 발동!';
+  if (e.type === 'hidden') return '🃏 명장병 발동!';
   if (e.type === 'glt') return '📡 골라인 판독';
   if (e.type === 'post') return '🥅 골대 강타!';
   if (e.type === 'save') return '🧤 선방!';
@@ -680,7 +680,7 @@ function renderXPanel() {
     el.innerHTML = `<p class="small">🃏 <b>명장병 카드</b> — 이 카드는 나만 알아요! 경기당 한 번, 원하는 때에 쓰세요.</p>
       <div class="hcard big ${d.hiddenUsed ? 'used' : ''}"><div class="hc-icon">${c.icon}</div><b>${c.name}</b><p class="small">${c.desc}</p>
       ${d.hiddenUsed ? '<p class="center"><b>✅ 사용 완료</b></p>' : `${c.needPlayer ? `<select id="hp">${onP.sort((a, b) => a.slot - b.slot).map(p => `<option value="${p.id}">${p.pos} ${esc(pinfo(p.id).name)}</option>`).join('')}</select>` : ''}
-      <button class="primary full" id="hc-use">카드 사용하기</button>`}</div>
+      <button class="primary full" id="hc-use">명장병 사용하기</button>`}</div>
       ${d.buffs && d.buffs.length ? `<p class="small">현재 효과: ${d.buffs.map(b => `${b.amt > 0 ? '🔺' : '🔻'}${b.left}분 남음`).join(' · ')}</p>` : ''}`;
     const u = $('#hc-use');
     if (u) u.onclick = () => { if (!confirm(`'${c.name}' 카드를 사용할까요? (경기당 1회)`)) return; const sel = $('#hp'); send({ t: 'cmd', mid: M.mid, cmd: { type: 'hidden', player: sel ? sel.value : null } }); };
@@ -693,7 +693,7 @@ function revealCard() {
   const c = HIDDEN_CARDS[M.detail.hidden];
   const el = $('#x-card');
   el.innerHTML = `<div class="flip"><div class="flip-inner"><div class="flip-back">🃏<div>명장병</div></div><div class="flip-front"><div class="hc-icon">${c.icon}</div><b>${c.name}</b><p class="small">${c.desc}</p></div></div></div>
-    <p class="small">이번 경기의 명장병 카드! (상대는 몰라요)<br>[히든카드] 탭에서 원하는 때에 한 번 쓸 수 있어요.</p><button class="primary" id="card-ok">확인</button>`;
+    <p class="small">이번 경기의 명장병 카드! (상대는 몰라요)<br>[🃏 명장병] 탭에서 원하는 때에 한 번 쓸 수 있어요.</p><button class="primary" id="card-ok">확인</button>`;
   el.classList.add('show');
   setTimeout(() => el.querySelector('.flip').classList.add('on'), 400);
   $('#card-ok').onclick = () => el.classList.remove('show');
