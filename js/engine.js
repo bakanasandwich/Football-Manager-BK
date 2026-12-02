@@ -532,6 +532,7 @@ export class Match {
         if (!this.ball.owner && !this.ball.flight) this._loosePickup();
       }
     }
+    if (this.ball.owner && !this.players[this.ball.owner].onPitch) this._loose(this.ball.x, this.ball.y);   // 안전장치
     if (this.ball.owner && this.mode === 'play') {
       const op = this.players[this.ball.owner];
       this.posTicks[op.side]++;
@@ -1184,6 +1185,7 @@ export class Match {
     const sa = this.comp(a.p, 'header') - a.d * 0.3 + (this.teams[side].tp.style === 'hoof' ? 0.05 : 0), sd = this.comp(d.p, 'aerialDef') - d.d * 0.3 + (this.teams[d.p.side].tp.marking === 'man' ? 0.25 : 0);
     const win = this.rng() < sig((sa - sd) * 0.45) ? a.p : d.p;
     this._injuryCheck([a.p, d.p], 0.0008);
+    if (this.mode !== 'play') return;
     // 헤딩으로 떨어뜨린 공
     const mates = this.onPitch(win.side).filter(p => p !== win && hyp(p.x - win.x, p.y - win.y) < 15);
     if (mates.length && this.rng() < 0.6) { const m = mates[(this.rng() * mates.length) | 0]; this.ball.lastTouch = win.side; this._flight(m.x, m.y, 0.8, 1.5, () => this._receive(m, win)); }
@@ -1259,6 +1261,7 @@ export class Match {
       const md = marker ? hyp(marker.x - target.x, marker.y - target.y) : 10;
       const win = this.rng() < sig((sa - sd) * 0.5 - 0.1 + (md > 3 ? 0.8 : 0));
       if (marker) this._injuryCheck([target, marker], 0.001);
+      if (this.mode !== 'play' || !target.onPitch) return;
       // 공중 경합 중 파울
       if (marker && this.rng() < 0.05) { this._foul(marker, target, 'aerial'); return; }
       if (win) {
@@ -1546,6 +1549,7 @@ export class Match {
     if (this.pu(att) > BOX_U - 4) pf *= this.teams[def.side].tp.lineBase <= 22 ? 0.1 : 0.17;
     if (def.yellow) pf *= 0.4;
     this._injuryCheck([att, def], (sliding ? 0.0008 : 0.0004) * (this.weather === 'rain' ? 1.6 : 1));
+    if (this.mode !== 'play' || !att.onPitch || !def.onPitch) return;   // 부상으로 경기가 멈췄으면 중단
     if (this.rng() < pf) { this._foul(def, att, sliding ? 'slide' : 'stand'); return; }
     // 박스 안 시뮬레이션 (오심 유도)
     const au = this.pu(att), av = this.pv(att);

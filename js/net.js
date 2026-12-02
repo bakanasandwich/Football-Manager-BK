@@ -5,7 +5,16 @@
 //  3) mqtt  : 공개 MQTT 브로커 (WebSocket) — 학교망에서 P2P가 막힐 때 대비
 // GM(호스트)은 세 경로를 모두 열어두고, 학생(클라이언트)은 가장 먼저 연결되는 경로를 사용합니다.
 
-const MQTT_URLS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+// ?mqtt=wss://... 로 다른 릴레이 서버를 지정할 수 있음 (학교망에서 기본 서버가 막힐 때·테스트용)
+const QS = typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams('');
+const MQTT_URLS = QS.get('mqtt') ? [QS.get('mqtt')] : ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+// ?peer=host:port 로 다른 PeerJS 신호 서버 지정 (테스트·자체 서버용)
+const PEER_OPTS = (() => { const v = QS.get('peer'); if (!v) return { debug: 0 }; const [host, port] = v.split(':'); return { debug: 0, host, port: +port || 9000, path: '/', secure: false }; })();
+// ?only=mqtt / ?only=peer 로 통신 경로 강제 (테스트용)
+export function transportsFromQuery(def = ['local', 'peer', 'mqtt']) {
+  if (QS.get('local')) return ['local'];
+  const o = QS.get('only'); return o ? o.split(',') : def;
+}
 const PREFIX = 'fmbk-v1';
 
 function hasPeer() { return typeof window !== 'undefined' && window.Peer; }
@@ -70,7 +79,7 @@ export class HostNet {
   _startPeer(attempt = 0) {
     if (!hasPeer()) { this._st('peer', 'fail'); return; }
     this._st('peer', 'connecting');
-    const peer = new window.Peer(`${PREFIX}-${this.room}-host`.toLowerCase(), { debug: 0 });
+    const peer = new window.Peer(`${PREFIX}-${this.room}-host`.toLowerCase(), PEER_OPTS);
     this.peer = peer;
     peer.on('open', () => this._st('peer', 'on'));
     peer.on('connection', conn => {
@@ -178,7 +187,7 @@ export class ClientNet {
   _peer(attempt = 0) {
     if (!hasPeer()) return;
     try {
-      const peer = new window.Peer(undefined, { debug: 0 });
+      const peer = new window.Peer(undefined, PEER_OPTS);
       this.peer = peer;
       peer.on('open', () => {
         const conn = peer.connect(`${PREFIX}-${this.room}-host`.toLowerCase(), { reliable: true, metadata: { cid: this.cid } });
@@ -231,7 +240,7 @@ export class ClientNet {
 
   // 오래 응답이 없으면 재연결 모드로
   watchdog() {
-    if (this.via && this.lastSeen && Date.now() - this.lastSeen > 15000) { this._lost(); this._helloAll(); }
+    if (this.via && this.lastSeen && Date.now() - this.lastSeen > 9000) { this._lost(); this._helloAll(); }
   }
 }
 

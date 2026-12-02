@@ -2,7 +2,7 @@
 import { DEFAULT_ROSTER } from './roster.js';
 import { FORMATIONS, TACTIC_OPTIONS, TACTIC_GROUPS, STYLES, STYLE_KEYS, COUNTER_TIPS, TEAM_COLORS, HIDDEN_CARDS, positionFit, fitLabel, POS_LABEL, applyStyle, styleWeak, styleFit, posFromSpot, validSlots, shapeLabel, slotsOf } from './data.js';
 import { posRating, autoLineup } from './engine.js';
-import { ClientNet, randomId, encodeCode } from './net.js';
+import { ClientNet, randomId, encodeCode, transportsFromQuery } from './net.js';
 import { LocalGame } from './solo.js';
 import { AI_LEVELS } from './ai.js';
 import { playEvent, setSound, soundOn } from './sfx.js';
@@ -71,9 +71,9 @@ function renderJoin() {
 function connect() {
   if (net) return;
   const local = qs.get('local');
-  net = new ClientNet(ME.room, ME.cid, { onMessage, onStatus, transports: local ? ['local'] : ['local', 'peer', 'mqtt'] });
+  net = new ClientNet(ME.room, ME.cid, { onMessage, onStatus, transports: transportsFromQuery() });
   net.connect(hello());
-  setInterval(() => { net.watchdog(); if (!net.via) net.lastHello = hello(); }, 4000);
+  setInterval(() => { net.watchdog(); if (!net.via) net.lastHello = hello(); else net.send({ t: 'ping' }); }, 3000);
 }
 function hello() { return { t: 'hello', name: ME.name, team: ME.team, self: ME.self || null, color: ME.color, color2: ME.color2, setup: ME.submitted ? setup : null, submittedAt: ME.submitted }; }
 function onStatus(s) {
@@ -111,7 +111,7 @@ function onMessage(m) {
       $('#ch-yes').onclick = () => { send({ t: 'chReply', from: m.from, ok: true }); closeSheet(); };
       $('#ch-no').onclick = () => { send({ t: 'chReply', from: m.from, ok: false }); closeSheet(); };
       break;
-    case 'f': if (M && M.mid === m.mid) onFrame(m); break;
+    case 'f': if (M && M.mid === m.mid && (!m.rid || !M.rid || M.rid === m.rid)) onFrame(m); break;
     case 'd': if (M && M.mid === m.mid) { if (m.detail) { M.detail = m.detail; revealCard(); } if (m.stats) M.stats = m.stats; if (xTab !== 'tactic' || !M.detail) renderXPanel(); } break;
     case 'ht': if (M && M.mid === m.mid) { M.ana = m.ana || null; M.htUntil = m.until; showHT(m.until, m.et); } break;
     case 'cmdres': if (m.kind === 'talk' && M) { M.talkRes = m.msg; if (m.ok && M.detail) { const ht = M.htUntil && M.htUntil > Date.now(); M.detail.talks = M.detail.talks || { play: 0, ht: 0 }; M.detail.talks[ht ? 'ht' : 'play']++; } }
@@ -494,9 +494,12 @@ function bindLive() { $$('.lv').forEach(b => b.onclick = () => send({ t: 'watch'
 let renderer = null, xTab = 'status';
 function openMatch(m) {
   keepAwake(true);
-  const fresh = !M || M.mid !== m.mid;
+  const fresh = !M || M.mid !== m.mid || (m.rid && M.rid !== m.rid);
   if (fresh) {
-    M = { mid: m.mid, side: m.side, info: m.info, label: m.label, fb: new FrameBuffer(300), events: [], detail: m.detail, stats: null, ff: false, subOut: null, hidden: null, replays: [], replay: null, bannerUntil: 0 };
+    if (renderer) { renderer.trail = []; }
+    $('#x-end').classList.remove('show'); $('#x-ht').classList.remove('show');
+    $('#x-stall') && $('#x-stall').classList.remove('show');
+    M = { lastF: Date.now(), rid: m.rid, mid: m.mid, side: m.side, info: m.info, label: m.label, fb: new FrameBuffer(300), events: [], detail: m.detail, stats: null, ff: false, subOut: null, hidden: null, replays: [], replay: null, bannerUntil: 0 };
   } else { M.side = m.side; M.detail = m.detail || M.detail; }
   for (const e of (m.events || [])) if (!M.events.some(x => x.i === e.i)) M.events.push(e);
   if (m.frame) M.fb.push(m.frame);
@@ -567,7 +570,7 @@ function selfBanner(e) {
   clearTimeout(selfBanner._t); selfBanner._t = setTimeout(() => el.classList.remove('show'), 3200);
 }
 function onFrame(m) {
-  M.fb.push(m.f); M.ff = m.ff; M.hl = m.hl || null; if (m.cg) M.cg = m.cg;
+  M.fb.push(m.f); M.ff = m.ff; M.hl = m.hl || null; if (m.cg) M.cg = m.cg; M.lastF = Date.now(); $('#x-stall').classList.remove('show');
   if (m.ev && m.ev.length) {
     for (const e of m.ev) {
       if (M.events.some(x => x.i === e.i)) continue;
@@ -613,7 +616,7 @@ function renderScore() {
   $('#x-score').innerHTML = `
     <div class="xs-t ${M.side === 0 ? 'mine' : ''}"><span class="swatch" style="background:${t[0].color};border-color:${t[0].color2}"></span>${esc(t[0].name)}</div>
     <div class="xs-s">${f.s[0]} : ${f.s[1]}${f.pen ? `<small>PK ${f.pen.s[0]}:${f.pen.s[1]}</small>` : ''}</div>
-    <div class="xs-t ${M.side === 1 ? 'mine' : ''}">${esc(t[1].name)}<span class="swatch" style="background:${t[1].color};border-color:${t[1].color2}"></span></div>
+    <div class="xs-t ${M.side === 1 ? 'mine' : ''}"><span class="swatch" style="background:${t[1].color};border-color:${t[1].color2}"></span>${esc(t[1].name)}</div>
     ${M.cg ? `<div class="xs-cheer"><i><b style="width:${M.cg[0]}%"></b></i><i><b style="width:${M.cg[1]}%"></b></i></div>` : ''}
     <div class="xs-c">${esc(M.label)} · ${WEATHER[M.info.weather] && M.info.weather !== 'clear' ? WEATHER[M.info.weather].icon + ' · ' : ''}${periodLabel(f.pd, f.st)} ${f.st === 'play' ? fmtClock(f.c) : ''}${M.htUntil && M.htUntil > Date.now() ? ` · <b class="warn">재개까지 ${Math.ceil((M.htUntil - Date.now()) / 1000)}초</b>` : ''}</div>`;
   $('#x-ff').classList.toggle('show', !!M.ff && f.st === 'play');
@@ -685,6 +688,7 @@ function renderXPanel() {
 }
 function revealCard() {
   if (!M || M.side < 0 || M.revealed || !M.detail || !M.detail.hidden || M.detail.hiddenUsed) return;
+  if ($('#x-intro').classList.contains('show')) { clearTimeout(revealCard._t); revealCard._t = setTimeout(revealCard, 800); return; }   // 입장 연출이 끝난 뒤 공개
   M.revealed = true;
   const c = HIDDEN_CARDS[M.detail.hidden];
   const el = $('#x-card');
@@ -800,6 +804,13 @@ function showEnd(m) {
 const pct = s => Math.round(s.passOk / Math.max(1, s.passes) * 100);
 function statsHTMLEnd(m) { const st = m.stats; return `<div class="stats mini">${[['점유율%', 'poss'], ['슈팅', 'shots'], ['유효슈팅', 'sot'], ['패스 성공률%', 'pp'], ['코너킥', 'corners'], ['파울', 'fouls'], ['경고', 'yc']].map(([l, k]) => `<div class="strow"><span>${k === 'pp' ? pct(st[0]) : st[0][k]}</span><label>${l}</label><span>${k === 'pp' ? pct(st[1]) : st[1][k]}</span></div>`).join('')}</div>`; }
 
+// 경기 데이터가 한동안 안 오면 안내 (GM 새로고침 등)
+setInterval(() => {
+  if (!M || solo || !M.lastF || $('#x-end').classList.contains('show')) return;
+  const f = M.fb.latest(); if (f && f.st === 'finished') return;
+  const htWait = M.htUntil && M.htUntil > Date.now();
+  if (!htWait && Date.now() - M.lastF > 20000) $('#x-stall').classList.add('show');
+}, 3000);
 function drawLoop() {
   requestAnimationFrame(drawLoop);
   if (!M || !renderer || !$('#match').classList.contains('on')) return;
@@ -873,6 +884,7 @@ window.addEventListener('DOMContentLoaded', () => {
   renderJoin();
   $('#sheet').onclick = e => { if (e.target.id === 'sheet' || e.target.closest('.sheet-x')) closeSheet(); };
   bindSheetDrag();
+  $('#stall-back').onclick = () => { $('#x-stall').classList.remove('show'); M = null; keepAwake(false); $('#match').classList.remove('on'); $('#main').classList.add('on'); showTab('cup'); };
   window.addEventListener('popstate', () => { if ($('#sheet').classList.contains('show')) closeSheet(true); });
   document.addEventListener('pointerdown', e => { const b = e.target.closest('button'); if (b && !b.disabled) b.classList.add('pressed'); }, { passive: true });
   ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => document.addEventListener(t, () => $$('button.pressed').forEach(b => b.classList.remove('pressed')), { passive: true }));

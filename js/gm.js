@@ -2,7 +2,7 @@
 import { DEFAULT_ROSTER } from './roster.js';
 import { FORMATIONS, TACTIC_OPTIONS, TACTIC_GROUPS, DEFAULT_TACTIC, STYLES, STYLE_KEYS, applyStyle, slotsOf, optLabel, TEAM_COLORS, ATTR_GROUPS, ATTR_KEYS, POSITIONS, TRAITS, HEIGHTS, BUILDS, FEET, WEAK_FOOT, ATTR_FROM_KR } from './data.js';
 import { Match, autoLineup } from './engine.js';
-import { HostNet, randomRoom, randomId, decodeCode } from './net.js';
+import { HostNet, randomRoom, randomId, decodeCode, transportsFromQuery } from './net.js';
 import { rosterToCSV, parseTable, tableToRoster } from './rosterio.js';
 import { makeAISetup, aiManage } from './ai.js';
 import { playEvent, setSound, soundOn } from './sfx.js';
@@ -61,7 +61,7 @@ function startNet() {
   if (net) net.close();
   const local = new URLSearchParams(location.search).get('local');
   net = new HostNet(S.room, {
-    onMessage, transports: local ? ['local'] : ['local', 'peer', 'mqtt'],
+    onMessage, transports: transportsFromQuery(),
     onStatus: st => { netStatus = st; renderTop(); },
   });
   net.strict = new URLSearchParams(location.search).has('strict');
@@ -74,6 +74,14 @@ function onMessage(cid, msg, via, reply) {
   if (!msg || !msg.t) return;
   const p = S.participants[cid];
   if (p) p.lastSeen = Date.now();
+  // GM이 새로고침된 뒤 처음 듣는 학생: 환영 + 상태 + 진행 중 경기를 다시 보내 줌
+  if (p && !liveSeen.has(cid) && msg.t !== 'hello') {
+    liveSeen.add(cid);
+    send(cid, { t: 'welcome', cid, room: S.room, roster: S.roster, config: S.config });
+    sendState(cid);
+    for (const r of Object.values(runners)) if (!r.done && (r.home === cid || r.away === cid || watchers[cid] === r.id)) send(cid, r.startMsg(cid));
+  }
+  if (msg.t === 'hello') liveSeen.add(cid);
   switch (msg.t) {
     case 'hello': {
       const name = String(msg.name || '').slice(0, 16).trim() || '이름없음';
@@ -199,6 +207,7 @@ function onMessage(cid, msg, via, reply) {
 
 // 학생에게 보내는 대회 상태
 const pendingCh = {};
+const liveSeen = new Set();
 function busy(cid) { return Object.values(runners).some(r => !r.done && (r.home === cid || r.away === cid)); }
 function canPredict(cid, mid) {
   const T = S.tournament; if (!T) return false;
@@ -289,6 +298,7 @@ function broadcastState() { for (const cid of S.order) if (!S.participants[cid].
 class Runner {
   constructor(def, opts = {}) {
     this.def = def; this.id = def.id; this.home = def.home; this.away = def.away;
+    this.rid = Math.random().toString(36).slice(2, 9);
     const H = S.participants[def.home], A = S.participants[def.away];
     const hs = sanitizeSetup(H.setup, S.roster), as = sanitizeSetup(A.setup, S.roster);
     if (!H.setup) H.setup = hs; if (!A.setup) A.setup = as;
@@ -324,7 +334,7 @@ class Runner {
   }
   startMsg(cid) {
     const side = this.home === cid ? 0 : this.away === cid ? 1 : -1;
-    return { t: 'match', mid: this.id, side, info: this.info, label: this.label, events: this.shown.slice(-12), detail: side >= 0 ? this.match.teamDetail(side) : null, frame: this.outFrame, htUntil: this.htUntil ? Date.now() + (this.htUntil - performance.now()) : 0,
+    return { t: 'match', rid: this.rid, mid: this.id, side, info: this.info, label: this.label, events: this.shown.slice(-12), detail: side >= 0 ? this.match.teamDetail(side) : null, frame: this.outFrame, htUntil: this.htUntil ? Date.now() + (this.htUntil - performance.now()) : 0,
       intro: this.introUntil > performance.now() ? { until: Date.now() + (this.introUntil - performance.now()), teams: this.intro, weather: this.match.weather, final: this.final } : null };
   }
   recipients() {
@@ -406,7 +416,7 @@ class Runner {
   sendFrame() {
     const m = this.match;
     const ev = [...this.dir.takeEvents(), ...this.extraEv.splice(0)]; this.shown.push(...ev);
-    const msg = { t: 'f', mid: this.id, f: this.outFrame, ev, ff: this.dir.ff, hl: this.dir.label, cg: this.cheer.map(Math.round) };
+    const msg = { t: 'f', rid: this.rid, mid: this.id, f: this.outFrame, ev, ff: this.dir.ff, hl: this.dir.label, cg: this.cheer.map(Math.round) };
     for (const c of this.recipients()) send(c, msg);
     if (ev.length) { renderLiveList(); }
     for (const k of Object.keys(m.replays)) {
@@ -584,7 +594,16 @@ function renderParticipants() {
   };
   $$('#participants [data-act]').forEach(b => b.onclick = () => {
     const cid = b.dataset.cid, p = S.participants[cid];
-    if (b.dataset.act === 'del') { if (confirm(`${p.team} 을(를) 삭제할까요?`)) { delete S.participants[cid]; S.order = S.order.filter(c => c !== cid); persist(); renderAll(); } }
+    if (b.dataset.act === 'del') {
+      const inT = S.tournament && S.tournament.groups.some(g => g.members.includes(cid));
+      const live = Object.values(runners).some(r => !r.done && (r.home === cid || r.away === cid));
+      if (inT || live) {
+        if (p.ai) return toast('이미 AI가 맡고 있는 팀이에요.');
+        if (confirm(`${p.team}은(는) 대회에 참가 중이라 삭제할 수 없어요.\n대신 AI 감독이 이 팀을 맡게 할까요? (지금 전술 그대로, 교체·카드는 AI가 운영)`)) { p.ai = true; p.name = p.name + ' (AI 대행)'; persist(); renderAll(); broadcastState(); toast('🤖 AI가 대신 맡았어요'); }
+        return;
+      }
+      if (confirm(`${p.team} 을(를) 삭제할까요?`)) { delete S.participants[cid]; S.order = S.order.filter(c => c !== cid); persist(); renderAll(); }
+    }
     if (b.dataset.act === 'view') showSetup(cid);
     if (b.dataset.act === 'code') modal(`<h3>${esc(p.team)} 전술 코드 입력</h3><p class="muted">학생 화면의 '전술 코드'를 카톡 등으로 받아서 붙여넣으세요.</p><textarea id="codein" rows="4" class="full"></textarea><button id="codego" class="primary mt">등록</button>`, () => {
       $('#codego').onclick = () => {
@@ -698,7 +717,15 @@ function renderTournament() {
       <label><input id="c-banter" type="checkbox" ${C.banter ? 'checked' : ''}> 해설 만담</label>
       <button id="c-banter-edit" class="sm">🎙 만담 문구</button>
     </div></div>
-    <p class="muted small">참가 ${n}팀 → ${C.groups}개 조 (조당 약 ${(n / Math.max(1, C.groups)).toFixed(1)}팀) · 예상 경기 시간 1경기 약 ${Math.round((C.halfReal * 2 + C.htReal + 20) / 60)}분</p>
+    ${(() => {
+      const g = Math.max(1, Math.min(C.groups, Math.floor(n / 2) || 1)), big = Math.ceil(n / g);
+      const gr = n >= 2 ? (big % 2 ? big : big - 1) : 0;
+      let adv = 1; while (adv * 2 <= Math.min(C.advance, n)) adv *= 2;
+      const kr = adv > 1 ? Math.log2(adv) : 0;
+      const per = (C.halfReal * 2 + C.htReal + C.introSec + 25) / 60 + 1;   // 경기 + 라운드 사이 준비 1분
+      const tot = Math.round((gr + kr) * per);
+      return `<p class="small ${tot > 95 ? 'warn' : 'muted'}">참가 ${n}팀 → ${g}개 조 (조당 최대 ${big}팀) · 1경기 약 ${Math.round(per - 1)}분 · 조별리그 ${gr}라운드 + 토너먼트 ${kr}라운드 = <b>예상 전체 약 ${tot}분</b>${tot > 95 ? ' ⚠️ 동아리 시간을 넘을 수 있어요. 조를 늘리거나 하프 길이를 줄여 보세요.' : ''}</p>`;
+    })()}
     <div class="row gap"><button id="t-draw" class="primary">${T ? '조 다시 추첨' : '🎲 조 추첨'}</button>${T ? '<button id="t-reset" class="danger sm">대회 초기화</button>' : ''}</div></div>`;
   if (T) {
     const cur = currentMatches(T);
@@ -706,7 +733,7 @@ function renderTournament() {
     const done = roundDone(T);
     const stageName = T.phase === 'group' ? `조별리그 ${T.round + 1}라운드 / ${T.rounds.length}` : T.phase === 'knockout' ? T.knockout.names[T.knockout.round] : '대회 종료';
     html += `<div class="card"><div class="row between"><h3>현재: ${stageName}</h3><div class="row gap">
-      ${T.phase !== 'done' && !done && !live ? '<button id="t-start" class="primary big">▶ 이번 라운드 시작</button>' : ''}
+      ${T.phase !== 'done' && !done && !live ? `<button id="t-start" class="primary big">${cur.some(m => T.results[m.id]) ? '▶ 남은 경기 시작' : '▶ 이번 라운드 시작'}</button>` : ''}
       ${live ? '<span class="live-badge">● 경기 중</span><button id="t-golive" class="sm">중계 보기</button>' : ''}
       ${done && T.phase !== 'done' ? '<button id="t-next" class="primary big">다음 라운드로 ➜</button>' : ''}
     </div></div>

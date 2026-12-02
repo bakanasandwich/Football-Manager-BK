@@ -47,3 +47,15 @@
 ## 개발용
     node tools/sim.mjs 40      # 경기 40회 시뮬레이션 평균 통계
     node tools/bias.mjs 30 4-4-2 4-3-3 '{"press":"high"}' '{}'   # 전술 대결 비교
+
+## QA / 테스트 도구
+    node tools/fuzz.mjs 60 1        # 엔진 퍼즈: 무작위 셋업·명령으로 예외·불변식 위반 탐지
+    node tools/tfuzz.mjs            # 대회 경계값 (2~18명, 조/진출 수 조합)
+    node tools/hl.mjs 8             # 하이라이트 구간 측정
+    node tools/ladder.mjs 3 12      # AI 챌린지 난이도 확인
+
+## 주소 옵션 (문제 해결·테스트용)
+- `gm.html?strict=1` : 모든 송신 메시지를 실제 네트워크처럼 JSON 직렬화 검사
+- `?only=mqtt` / `?only=peer` : 통신 경로 강제
+- `?mqtt=wss://서버주소/mqtt` : 기본 공개 릴레이가 학교망에서 막힐 때 다른 MQTT(WebSocket) 서버 사용 (GM·학생 모두 같은 값)
+- `?peer=호스트:포트` : 자체 PeerJS 신호 서버 사용

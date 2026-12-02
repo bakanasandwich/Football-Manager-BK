@@ -409,3 +409,34 @@ button.pressed { transform: scale(.96); filter: brightness(1.25); }
 .vote-box button { display: block; width: 100%; text-align: left; margin-top: 6px; } .vote-box button.on { border-color: var(--accent); background: #3a3415; }
 .ev-cheer { color: #ffcc80; } .ev-interview { color: #c5e1a5; } .ev-fanmvp { color: #ffd54f; }
 .motto-row { display: flex; gap: 6px; margin-top: 6px; } .motto-row input { flex: 1; font-size: 14px; padding: 7px 9px; }
+
+.stall { position: absolute; left: 10px; right: 10px; top: 90px; display: none; z-index: 30; }
+.stall.show { display: block; animation: pop .3s; }
+.stall > div { background: #4e342eee; border: 1px solid #ffab91; border-radius: 12px; padding: 12px; text-align: center; }
+
+/* ---------- QA: 작은 화면 레이아웃 보정 ---------- */
+.pl { grid-template-columns: 30px minmax(0, 1fr) auto auto; grid-template-areas: "num name fit rt" "num pos pos info" "num st st st"; column-gap: 8px; }
+.pl .pnum { grid-area: num; align-self: center; }
+.pl > b { grid-area: name; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pl .pos { grid-area: pos; justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl .fitl { grid-area: fit; } .pl .rt { grid-area: rt; }
+.pl .pinfo { grid-area: info; grid-column: auto; grid-row: auto; justify-self: end; white-space: nowrap; }
+.pl .small { grid-area: st; grid-column: auto; }
+.sq { grid-template-columns: 30px minmax(0, 1fr) auto; } .sq > b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sq .pos { max-width: 46vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.x-score { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+.xs-t { min-width: 0; }
+.react-bar { gap: 0; padding: 4px 4px; }
+.react-bar button { flex: 1 1 0; min-width: 0; padding: 4px 0; font-size: clamp(16px, 5vw, 22px); }
+.react-bar .snd { margin-left: 0; }
+.motto-row input, #talk-txt { min-width: 0; }
+.st-team { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 70vw; }
+.ratings > div span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.gm-tab { white-space: nowrap; }
+@media (max-width: 1200px) {
+  .gm-top { gap: 8px; padding: 8px 10px; }
+  .gm-top .logo { font-size: 14px; } .gm-top .logo .tag { display: none; }
+  .gm-tab { padding: 7px 9px; font-size: 13.5px; }
+  .top-info { gap: 8px; font-size: 12.5px; } .top-info .room b { font-size: 18px; }
+  #btn-help { font-size: 12px; padding: 5px 8px; white-space: nowrap; }
+}
