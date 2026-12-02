@@ -1,6 +1,7 @@
 // ===== 공용 유틸 =====
 import { ATTR_GROUPS, TRAITS, POS_LABEL, FORMATIONS, DEFAULT_TACTIC, STYLES, TACTIC_OPTIONS, COUNTER_TIPS, styleEdge, styleWeak, slotsOf, validSlots, optLabel, shapeLabel } from './data.js';
 import { autoLineup } from './engine.js';
+import { contrast } from './render.js';
 
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -104,3 +105,21 @@ export function matchupNotes(my, opp) {
 export function edgeText(e) { return e > 0 ? '👍 전술 상성 유리' : e < 0 ? '⚠️ 전술 상성 불리' : '⚖️ 전술 상성 대등'; }
 
 export { POS_LABEL, slotsOf };
+
+// ===== 중계 오버레이 카드 =====
+export function overlayHTML(ov, teams) {
+  const T = i => teams[i] || { name: '?', color: '#888' };
+  const sw = i => `<span class="swatch" style="background:${esc(T(i).color)}"></span>`;
+  const head = (icon, title) => `<div class="ov-h">${icon} ${title}<span class="ov-min">${ov.min}'</span></div>`;
+  const bar3 = (vals, color) => `<div class="ov-bar3">${vals.map((v, i) => `<div style="flex:${Math.max(v, 4)};background:${color};opacity:${[0.6, 0.9, 0.6][i]};color:${contrast(color)};text-shadow:none"><b>${v}%</b></div>`).join('')}</div>`;
+  switch (ov.type) {
+    case 'key': return head('🔑', '오늘의 키플레이어') + ov.items.map(i => `<div class="ov-row">${sw(i.side)}<b>${esc(i.name)}</b><span class="ov-note">${esc(i.note || '')}</span><span class="ov-rt">${i.rt.toFixed(1)}</span></div>`).join('');
+    case 'ratings': return head('📊', '실시간 평점 TOP 3') + `<div class="ov-cols">${ov.items.map((list, s) => `<div><div class="ov-team">${sw(s)}${esc(T(s).name)}</div>${list.map((p, k) => `<div class="ov-row sm"><span class="ov-rank">${k + 1}</span>${esc(p.name)}<span class="ov-rt">${p.rt.toFixed(1)}</span></div>`).join('')}</div>`).join('')}</div>`;
+    case 'zones': return head('🧭', '공격 방향 (좌 · 중앙 · 우)') + ov.z.map((z, s) => `<div class="ov-zone"><div class="ov-team">${sw(s)}${esc(T(s).name)}</div>${bar3(z, T(s).color)}</div>`).join('');
+    case 'xg': return head('🎯', '기대 득점 (xG)') + `<div class="ov-vs"><div>${sw(0)}<b class="big">${ov.xg[0].toFixed(2)}</b><small>슈팅 ${ov.shots[0]} (유효 ${ov.sot[0]})</small></div><div class="ov-mid">xG</div><div><b class="big">${ov.xg[1].toFixed(2)}</b>${sw(1)}<small>슈팅 ${ov.shots[1]} (유효 ${ov.sot[1]})</small></div></div><div class="ov-note c">점유율 ${ov.poss[0]}% : ${ov.poss[1]}%</div>`;
+    case 'winprob': return head('📈', '실시간 승리 확률') + `<div class="ov-wp"><div style="flex:${ov.wp[0] + 2};background:${esc(T(0).color)};color:${contrast(T(0).color)};text-shadow:none">${ov.wp[0]}%</div><div style="flex:${ov.wp[1] + 2}" class="draw">무 ${ov.wp[1]}%</div><div style="flex:${ov.wp[2] + 2};background:${esc(T(1).color)};color:${contrast(T(1).color)};text-shadow:none">${ov.wp[2]}%</div></div><div class="ov-cols sm"><span>${esc(T(0).name)}</span><span>${esc(T(1).name)}</span></div>`;
+    case 'run': return head('🏃', '가장 많이 뛴 선수') + ov.items.map(i => `<div class="ov-row">${sw(i.side)}<b>${esc(i.name)}</b><span class="ov-rt">${i.km.toFixed(1)}km</span></div>`).join('');
+    case 'tired': return head('🔋', '체력 경고') + ov.items.map(i => `<div class="ov-row">${sw(i.side)}<b>${esc(i.name)}</b><span class="ov-batt"><i style="width:${i.st}%"></i></span><span class="ov-rt warn">${i.st}%</span></div>`).join('') + '<div class="ov-note c">교체 타이밍을 고민해 볼 때!</div>';
+  }
+  return '';
+}

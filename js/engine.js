@@ -168,7 +168,8 @@ export class Match {
       formation, slots: (custom ? c.slots : FORMATIONS[formation]).map(s => ({ pos: s.pos, du: s.du, v: s.v })), tactic: { ...DEFAULT_TACTIC, ...(c.tactic || {}) },
       lineup: [], bench: [], subsUsed: 0, windowsUsed: 0, subbedOff: new Set(), score: 0, dir: 1,
       hiddenUsed: false, effects: [], pendingSubs: [], pens: [],
-      stats: { shots: 0, sot: 0, passes: 0, passOk: 0, fouls: 0, corners: 0, offsides: 0, yc: 0, rc: 0, saves: 0, tackles: 0 },
+      stats: { shots: 0, sot: 0, passes: 0, passOk: 0, fouls: 0, corners: 0, offsides: 0, yc: 0, rc: 0, saves: 0, tackles: 0, xg: 0 },
+      zones: [0, 0, 0],
       captain: c.captain, takers: { pk: c.pk, fk: c.fk, corner: c.corner },
     };
     const ids = c.lineup || [];
@@ -197,7 +198,7 @@ export class Match {
       key: side + ':' + rp.id, id: rp.id, side, name: rp.name, number: rp.number, rp, traits, grades, cur,
       slot, pos, fit: pos ? positionFit(rp, pos) : 1, x: 0, y: 0, tx: 0, ty: 0,
       stamina: max, stMax: max, mental: 100, yellow: 0, red: false, injured: false, hampered: false, onPitch: slot >= 0,
-      cool: 0, runT: 0, runCool: 2 + this.rng() * 4, boosts: [], rating: 6.0,
+      cool: 0, runT: 0, runCool: 2 + this.rng() * 4, boosts: [], rating: 6.0, dist: 0,
       st: { goals: 0, assists: 0, shots: 0, passes: 0, passOk: 0, tackles: 0, saves: 0 },
     };
     this.players[pl.key] = pl;
@@ -465,7 +466,11 @@ export class Match {
         if (!this.ball.owner && !this.ball.flight) this._loosePickup();
       }
     }
-    if (this.ball.owner && this.mode === 'play') this.posTicks[this.players[this.ball.owner].side]++;
+    if (this.ball.owner && this.mode === 'play') {
+      const op = this.players[this.ball.owner];
+      this.posTicks[op.side]++;
+      if (this.pu(op) > 52) { const v = this.pv(op); this.teams[op.side].zones[v < 28 ? 0 : v > 40 ? 2 : 1]++; }
+    }
     if (this.mode !== 'goal' || this.restartTimer > 3.5) { this.hist.push(this.frame()); if (this.hist.length > 44) this.hist.shift(); }
     this._drain();
     this._checkPeriodEnd();
@@ -1215,6 +1220,7 @@ export class Match {
     sk -= 0.5 * press;
     if (pl.traits.includes('강심장') && dist < 16) sk += 0.5;
     t.stats.shots++; pl.st.shots++;
+    t.stats.xg += kind === 'fk' || kind === 'fk2' ? 0.06 : this._xg(u, v) * (kind === 'header' ? 0.8 : 1);
     pl.dribTo = null;
     const gk = this.gk(o.side);
     const goalX = t.dir === 1 ? L : 0;
@@ -1808,6 +1814,7 @@ export class Match {
     if (this.ball.owner === p.key) sp *= 0.74;
     const step = Math.min(d, sp * DT);
     p._spd = step / DT;
+    p.dist += step;
     if (d > 0.01) { p.x += dx / d * step; p.y += dy / d * step; }
     p.x = clamp(p.x, -2, L + 2); p.y = clamp(p.y, -2, W + 2);
   }

@@ -10,7 +10,9 @@ import { WEATHER } from './data.js';
 import { createTournament, currentMatches, roundDone, advanceRound, standings, recordResult, qualifiers, allMatches } from './tournament.js';
 import { PitchRenderer, toPos, fmtClock, periodLabel, contrast, Replay } from './render.js';
 import { Director } from './director.js';
-import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, defaultSetup, tacticSummary, gradeBadge, matchupNotes, styleName, formationLabel, edgeText } from './common.js';
+import { Showrunner, DEFAULT_BANTER } from './showrunner.js';
+import { setFocus } from './render.js';
+import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, defaultSetup, tacticSummary, gradeBadge, matchupNotes, styleName, formationLabel, edgeText, overlayHTML } from './common.js';
 
 const KEY = 'fmbk-gm-v1';
 const S = load(KEY, null) || {
@@ -23,6 +25,8 @@ if (!S.config.etReal) S.config.etReal = 45;
 if (!S.roster || S.roster.every(p => /^선수\d+$/.test(p.name))) S.roster = JSON.parse(JSON.stringify(DEFAULT_ROSTER));
 if (!S.config.introSec) S.config.introSec = 8;
 if (S.config.weather === undefined) S.config.weather = true;
+if (S.config.overlays === undefined) S.config.overlays = true;
+if (S.config.banter === undefined) S.config.banter = true;
 S.pred = S.pred || {}; S.predPts = S.predPts || {};
 const REACTS = ['👏', '🔥', '😱', '😂', '💪', '😭', '⚽', '🙏'];
 const lastReact = {};
@@ -278,6 +282,8 @@ class Runner {
     this.done = false; this.htUntil = 0; this.endAt = 0;
     this.dir = new Director(this.match, { halfReal: S.config.halfReal, etReal: S.config.etReal, speedMul: () => speedMul });
     this.shown = this.match.events.slice(); this.dir.evIdx = this.shown.length;
+    this.show = new Showrunner(this.match, this.dir, { overlays: S.config.overlays, banter: S.config.banter, banterLines: S.banterLines });
+    this.extraEv = []; this.bn = 0;
     this.outFrame = this.match.frame();
     this.info = this.match.info();
     this.label = def.label;
@@ -324,6 +330,17 @@ class Runner {
       if (now >= this.htUntil) { this.htUntil = 0; m.resume(); this.dir.resumed(); }
     } else if (st === 'finished') {
       this.finish();
+    } else {
+      const o = this.show.tick();
+      if (o.overlay) {
+        const msg = { t: 'ov', mid: this.id, ov: o.overlay };
+        for (const c of this.recipients()) send(c, msg);
+        if (viewId === this.id) gmOverlay(o.overlay, this);
+      }
+      if (o.banter) {
+        const f = this.outFrame;
+        this.extraEv.push({ i: 'b' + (this.bn++), type: 'banter', text: o.banter.text, side: o.banter.side, min: (Math.floor(f.c / 60) + 1) + "'", t: this.dir.cursor, focus: [[o.banter.side, o.banter.id]] });
+      }
     }
     if (now - this.lastFrame > 200) { this.lastFrame = now; this.sendFrame(); }
     if (now - this.lastDetail > 1000) {
@@ -348,7 +365,7 @@ class Runner {
   }
   sendFrame() {
     const m = this.match;
-    const ev = this.dir.takeEvents(); this.shown.push(...ev);
+    const ev = [...this.dir.takeEvents(), ...this.extraEv.splice(0)]; this.shown.push(...ev);
     const msg = { t: 'f', mid: this.id, f: this.outFrame, ev, ff: this.dir.ff, hl: this.dir.label };
     for (const c of this.recipients()) send(c, msg);
     if (ev.length) { renderLiveList(); }
@@ -620,6 +637,9 @@ function renderTournament() {
       <label><input id="c-et" type="checkbox" ${C.extraTime ? 'checked' : ''}> 연장전</label>
       <label><input id="c-3rd" type="checkbox" ${C.thirdPlace ? 'checked' : ''}> 3·4위전</label>
       <label><input id="c-weather" type="checkbox" ${C.weather ? 'checked' : ''}> 날씨 이벤트</label>
+      <label><input id="c-ov" type="checkbox" ${C.overlays ? 'checked' : ''}> 정보 오버레이</label>
+      <label><input id="c-banter" type="checkbox" ${C.banter ? 'checked' : ''}> 해설 만담</label>
+      <button id="c-banter-edit" class="sm">🎙 만담 문구</button>
     </div></div>
     <p class="muted small">참가 ${n}팀 → ${C.groups}개 조 (조당 약 ${(n / Math.max(1, C.groups)).toFixed(1)}팀) · 예상 경기 시간 1경기 약 ${Math.round((C.halfReal * 2 + C.htReal + 20) / 60)}분</p>
     <div class="row gap"><button id="t-draw" class="primary">${T ? '조 다시 추첨' : '🎲 조 추첨'}</button>${T ? '<button id="t-reset" class="danger sm">대회 초기화</button>' : ''}</div></div>`;
@@ -642,8 +662,15 @@ function renderTournament() {
     if (T.knockout) html += bracketHTML(T);
   }
   $('#tournament').innerHTML = html;
-  const cfg = () => { C.groups = +$('#c-groups').value || 6; C.advance = +$('#c-adv').value; C.halfReal = +$('#c-half').value || 150; C.htReal = +$('#c-ht').value || 40; C.extraTime = $('#c-et').checked; C.thirdPlace = $('#c-3rd').checked; C.weather = $('#c-weather').checked; persist(); };
+  const cfg = () => { C.groups = +$('#c-groups').value || 6; C.advance = +$('#c-adv').value; C.halfReal = +$('#c-half').value || 150; C.htReal = +$('#c-ht').value || 40; C.extraTime = $('#c-et').checked; C.thirdPlace = $('#c-3rd').checked; C.weather = $('#c-weather').checked; C.overlays = $('#c-ov').checked; C.banter = $('#c-banter').checked; persist(); };
   $$('#tournament .card input, #tournament .card select').forEach(el => el.onchange = () => { cfg(); renderTournament(); });
+  $('#c-banter-edit').onclick = () => modal(`<h3>🎙 해설 만담 문구</h3>
+    <p class="small muted">한 줄에 하나씩. <b>{name}</b> = 선수 이름, <b>{team}</b> = 팀 이름, <b>{pos}</b> = 포지션. 경기당 최대 5번, 지루한 구간에만 나와요. 선수 특성(샵샵이·근육맨 등)에 맞춘 문구는 자동으로 섞여요.<br>실제 학생 이름이 나오니 놀림이 되지 않는 가벼운 내용으로 써 주세요.</p>
+    <textarea id="bl" rows="14" class="full">${esc((S.banterLines && S.banterLines.length ? S.banterLines : DEFAULT_BANTER).join('\n'))}</textarea>
+    <div class="row gap mt"><button id="bl-save" class="primary">저장</button><button id="bl-reset" class="sm">기본 문구로</button></div>`, () => {
+    $('#bl-save').onclick = () => { S.banterLines = $('#bl').value.split('\n').map(x => x.trim()).filter(Boolean); persist(); closeModal(); toast(`만담 ${S.banterLines.length}개 저장 (다음 경기부터 적용)`); };
+    $('#bl-reset').onclick = () => { S.banterLines = null; persist(); closeModal(); toast('기본 문구로 되돌렸어요'); };
+  });
   $('#t-draw').onclick = () => {
     if (S.order.length < 2) return toast('참가자가 2명 이상 필요해요');
     if (T && !confirm('조를 다시 추첨하면 지금까지의 대회 기록이 지워져요. 계속할까요?')) return;
@@ -745,10 +772,23 @@ function renderLiveList() {
 }
 let lastEvLen = -1, lastViewForEv = null, bannerUntil = 0;
 const gmReplayQueue = []; let gmReplay = null;
+function gmOverlay(ov, r) {
+  const el = $('#gm-ov'); if (!el) return;
+  el.innerHTML = overlayHTML(ov, r.match.teams.map(t => ({ name: t.name, color: t.color })));
+  el.classList.add('show');
+  if (ov.focus) setFocus(renderer, ov.focus, ov.dur);
+  clearTimeout(gmOverlay._t); gmOverlay._t = setTimeout(() => el.classList.remove('show'), ov.dur);
+}
+function gmBanter(e) {
+  const el = $('#gm-cap'); if (!el) return;
+  el.textContent = e.text; el.classList.add('show');
+  if (e.focus) setFocus(renderer, e.focus, 7000);
+  clearTimeout(gmBanter._t); gmBanter._t = setTimeout(() => el.classList.remove('show'), 7000);
+}
 let tts = false;
 function speak(e) {
   if (!tts || !window.speechSynthesis) return;
-  if (!e.big && !['goal', 'save', 'post', 'chance'].includes(e.type)) return;
+  if (!e.big && !['goal', 'save', 'post', 'chance', 'banter'].includes(e.type)) return;
   const txt = e.text.replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\uFE0F]/gu, '').replace(/\(.*?\)/g, '').trim();
   if (speechSynthesis.pending) speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(txt); u.lang = 'ko-KR'; u.rate = e.type === 'goal' ? 1.15 : 1.05; u.pitch = e.type === 'goal' ? 1.3 : 1;
@@ -818,7 +858,7 @@ function gmFrame() {
     <div class="sb-clock">${WEATHER[m.weather] ? WEATHER[m.weather].icon + ' ' : ''}${periodLabel(f.pd, f.st)} ${f.st === 'play' ? fmtClock(f.c) : ''} ${ffOn ? '<span class="ff">⏩</span>' : ''}${r.htUntil ? ` · 후반까지 ${Math.max(0, Math.ceil((r.htUntil - performance.now()) / 1000))}초` : ''}</div>`;
   const SE = r.shown;
   if (lastEvLen !== SE.length || lastViewForEv !== viewId) {
-    if (lastViewForEv === viewId && lastEvLen >= 0) for (const e of SE.slice(lastEvLen)) { speak(e); playEvent(e); }
+    if (lastViewForEv === viewId && lastEvLen >= 0) for (const e of SE.slice(lastEvLen)) { speak(e); playEvent(e); if (e.type === 'banter') gmBanter(e); }
     lastEvLen = SE.length; lastViewForEv = viewId;
     const evs = SE.slice(-40).reverse();
     $('#gm-feed').innerHTML = evs.map(e => `<div class="ev ev-${e.type} ${e.big ? 'big' : ''} ${e.cancelled ? 'cancelled' : ''}"><span class="min">${e.min}</span>${e.side >= 0 ? `<span class="swatch" style="background:${m.teams[e.side].color}"></span>` : ''}${esc(e.text)}</div>`).join('');

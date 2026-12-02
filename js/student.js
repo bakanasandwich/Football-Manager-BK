@@ -8,8 +8,8 @@ import { AI_LEVELS } from './ai.js';
 import { playEvent, setSound, soundOn } from './sfx.js';
 import { WEATHER } from './data.js';
 import { BADGES, BADGE, evalMatch, evalState, titleOf } from './badges.js';
-import { PitchRenderer, FrameBuffer, fmtClock, periodLabel, contrast, Replay } from './render.js';
-import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, tacticSummary, formationLabel, styleName, edgeText } from './common.js';
+import { PitchRenderer, FrameBuffer, fmtClock, periodLabel, contrast, Replay, setFocus } from './render.js';
+import { $, $$, esc, load, save, toast, playerCardHTML, sanitizeSetup, tacticSummary, formationLabel, styleName, edgeText, overlayHTML } from './common.js';
 
 const KEY = 'fmbk-st-v1';
 const qs = new URLSearchParams(location.search);
@@ -116,6 +116,7 @@ function onMessage(m) {
     case 'cmdres': toast(m.msg || (m.ok ? '적용!' : '실패')); if (m.ok && m.kind === 'hidden' && M) M.cardUsed = true; if (m.ok && m.kind === 'sub') { M.subOut = null; } renderXPanel(); break;
     case 'end': if (M && M.mid === m.mid) showEnd(m); break;
     case 'replay': if (M && M.mid === m.mid) M.replays.push(m); break;
+    case 'ov': if (M && M.mid === m.mid) showOverlay(m.ov); break;
     case 'react': if (M && M.mid === m.mid && renderer) renderer.float(m.e, m.side); break;
   }
 }
@@ -538,6 +539,18 @@ function showIntro(intro) {
   el.classList.add('show'); tick();
   clearInterval(showIntro._t); showIntro._t = setInterval(tick, 500);
 }
+function showOverlay(ov) {
+  const el = $('#x-ov');
+  el.innerHTML = overlayHTML(ov, M.info.teams.map(t => ({ name: t.name, color: t.color })));
+  el.classList.add('show');
+  if (ov.focus) setFocus(renderer, ov.focus, ov.dur);
+  clearTimeout(showOverlay._t); showOverlay._t = setTimeout(() => el.classList.remove('show'), ov.dur);
+}
+function showBanter(e) {
+  const el = $('#x-cap'); el.textContent = e.text; el.classList.add('show');
+  if (e.focus) setFocus(renderer, e.focus, 7000);
+  clearTimeout(showBanter._t); showBanter._t = setTimeout(() => el.classList.remove('show'), 7000);
+}
 function selfBanner(e) {
   const mineTeam = M.side >= 0 ? e.side === M.side : true;
   const isGoal = e.scorer === ME.self, isAst = e.assist === ME.self;
@@ -557,6 +570,7 @@ function onFrame(m) {
       M.events.push(e);
       if (e.big) { banner(e); M.bannerUntil = Date.now() + 2600; }
       if (e.type === 'goal') selfBanner(e);
+      if (e.type === 'banter') showBanter(e);
       playEvent(e);
       if (e.type === 'var' && e.cancel) M.events.forEach(x => { if (x.type === 'goal' && !x.cancelled && x.t < e.t) x.cancelled = true; });
     }

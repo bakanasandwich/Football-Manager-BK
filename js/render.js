@@ -49,6 +49,7 @@ export class PitchRenderer {
     this.highlight = new Set();
     this.selfId = opts.selfId || null;      // 학생 본인(선수)의 id → 빛나는 표시
     this.trail = []; this.floaters = []; this.weather = 'clear';
+    this.focus = null;   // { keys:Set('side:id'), until }
     this.margin = 3;
     this.resize();
   }
@@ -158,6 +159,12 @@ export class PitchRenderer {
       const key = p.side + ':' + p.id;
       const info = this.names[key] || {};
       const isGk = info.gk;
+      const focused = this.focus && this.focus.until > performance.now() && this.focus.keys.has(key);
+      if (focused) {
+        const ph = 1.9 + 0.35 * Math.sin(performance.now() / 140);
+        c.beginPath(); c.arc(x, y, R * ph, 0, 7); c.strokeStyle = 'rgba(0,229,255,0.9)'; c.lineWidth = Math.max(2, R * 0.28); c.stroke();
+        c.beginPath(); c.arc(x, y, R * (ph + 0.6), 0, 7); c.strokeStyle = 'rgba(0,229,255,0.35)'; c.lineWidth = Math.max(1, R * 0.16); c.stroke();
+      }
       if (this.selfId && p.id === this.selfId) {
         const pulse = 1.6 + 0.25 * Math.sin(performance.now() / 180);
         c.beginPath(); c.arc(x, y, R * pulse, 0, 7); c.fillStyle = 'rgba(255,215,64,0.35)'; c.fill();
@@ -176,7 +183,7 @@ export class PitchRenderer {
         c.font = `bold ${Math.round(R * 1.05)}px system-ui, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
         c.fillText(info.number, x, y + R * 0.05);
       }
-      if (this.showNames && info.name && (this.showNames === true || pos.owner === key || this.showNames === p.side)) {
+      if (info.name && (focused || (this.showNames && (this.showNames === true || pos.owner === key || this.showNames === p.side)))) {
         c.font = `600 ${Math.round(R * 0.85)}px system-ui, sans-serif`;
         c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,0.6)'; c.strokeText(info.name, x, y + R * 1.9);
         c.fillStyle = '#fff'; c.fillText(info.name, x, y + R * 1.9);
@@ -268,4 +275,9 @@ export class Replay {
     for (const key in ps) (trails[key] = trails[key] || []).push([ps[key].x, ps[key].y]);
     return { pos: { f: b.f, ps, ball, owner: b.owner }, dirs: b.f.d, trails };
   }
+}
+
+export function setFocus(renderer, pairs, ms = 6000) {
+  if (!renderer || !pairs || !pairs.length) return;
+  renderer.focus = { keys: new Set(pairs.map(([s, id]) => s + ':' + id)), until: performance.now() + ms };
 }

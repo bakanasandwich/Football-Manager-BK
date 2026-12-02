@@ -1,6 +1,7 @@
 // ===== 1인 모드 : 학생 폰 안에서 AI와 경기 (GM·인터넷 불필요) =====
 import { Match } from './engine.js';
 import { Director } from './director.js';
+import { Showrunner } from './showrunner.js';
 import { makeAISetup, aiManage, AI_LEVELS, AI_BONUS } from './ai.js';
 import { TEAM_COLORS } from './data.js';
 import { matchupNotes, tacticSummary, formationLabel, sanitizeSetup } from './common.js';
@@ -23,6 +24,7 @@ export class LocalGame {
     this.edge0 = this.match.teams.map(t => t.edge);
     this.dir = new Director(this.match, { halfReal, etReal: 40 });
     this.dir.evIdx = this.match.events.length;
+    this.show = new Showrunner(this.match, this.dir, {}); this.extraEv = []; this.bn = 0;
     this.label = `AI 챌린지 Lv.${level} ${AI_LEVELS[level - 1].icon} ${AI_LEVELS[level - 1].name}`;
     this.acc = 0; this.htUntil = 0; this.done = false; this.evSent = 0; this.lastFrame = 0; this.lastDetail = 0; this.lastAI = 0; this.replaySent = new Set();
     const now = performance.now();
@@ -71,10 +73,15 @@ export class LocalGame {
       }
       if (now >= this.htUntil) { this.htUntil = 0; m.resume(); this.dir.resumed(); }
     } else if (st === 'finished') return this.finish();
-    else if (now - this.lastAI > 1000) { this.lastAI = now; aiManage(m, 1, this.level); }
+    else {
+      if (now - this.lastAI > 1000) { this.lastAI = now; aiManage(m, 1, this.level); }
+      const o = this.show.tick();
+      if (o.overlay) this.out({ t: 'ov', mid: this.id, ov: o.overlay });
+      if (o.banter) { const f = this.dir.frameAt().f; this.extraEv.push({ i: 'b' + (this.bn++), type: 'banter', text: o.banter.text, side: o.banter.side, min: (Math.floor(f.c / 60) + 1) + "'", t: this.dir.cursor, focus: [[o.banter.side, o.banter.id]] }); }
+    }
     if (now - this.lastFrame > 120) {
       this.lastFrame = now;
-      const ev = this.dir.takeEvents();
+      const ev = [...this.dir.takeEvents(), ...this.extraEv.splice(0)];
       this.out({ t: 'f', mid: this.id, f: this.dir.frameAt().f, ev, ff: this.dir.ff, hl: this.dir.label });
       for (const k of Object.keys(m.replays)) if (!this.replaySent.has(k) && +k < this.dir.evIdx) { this.replaySent.add(k); const e = m.events[+k]; this.out({ t: 'replay', mid: this.id, ev: +k, side: e.side, scorer: e.scorer, frames: m.replays[k] }); }
     }
