@@ -51,6 +51,7 @@ export class HostNet {
     this.onMessage(cid, msg, via, (m) => this._sendVia(cid, via, conn, m));
   }
   _sendVia(cid, via, conn, msg) {
+    if (this.strict) { try { JSON.stringify(msg); } catch (e) { console.error('[strict] JSON 직렬화 불가 메시지: ' + (msg && msg.t) + ' — ' + e.message); } }
     try {
       if (via === 'local') this.bc.postMessage({ to: cid, from: 'host', d: msg });
       else if (via === 'peer') { if (conn && conn.open) conn.send(msg); }

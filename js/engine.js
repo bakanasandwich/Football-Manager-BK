@@ -1,6 +1,6 @@
 // ===== Football Manager BK : 경기 엔진 =====
 // 순수 로직 (DOM 없음). GM이 모든 경기를 시뮬레이션하고 결과 프레임을 학생에게 전송한다.
-import { FORMATIONS, GRADE_RANGE, GRADE_CAP, positionFit, ATTR_KEYS, DEFAULT_TACTIC, STYLES, styleEdge, validSlots, counterScore, styleFit, HIDDEN_CARDS, HIDDEN_KEYS, WEATHER, rollWeather } from './data.js';
+import { FORMATIONS, GRADE_RANGE, GRADE_CAP, positionFit, ATTR_KEYS, DEFAULT_TACTIC, STYLES, styleEdge, validSlots, counterScore, styleFit, HIDDEN_CARDS, HIDDEN_KEYS, WEATHER, rollWeather, TEAM_TALKS, TALK_LIMIT } from './data.js';
 
 export const PITCH_L = 105, PITCH_W = 68;
 const L = PITCH_L, W = PITCH_W, DT = 0.25;
@@ -167,7 +167,7 @@ export class Match {
       side, name: c.name || (side ? '원정' : '홈'), color: c.color || (side ? '#1e88e5' : '#e53935'), color2: c.color2 || '#fff',
       formation, slots: (custom ? c.slots : FORMATIONS[formation]).map(s => ({ pos: s.pos, du: s.du, v: s.v })), tactic: { ...DEFAULT_TACTIC, ...(c.tactic || {}) },
       lineup: [], bench: [], subsUsed: 0, windowsUsed: 0, subbedOff: new Set(), score: 0, dir: 1,
-      hiddenUsed: false, effects: [], pendingSubs: [], pens: [],
+      hiddenUsed: false, effects: [], pendingSubs: [], pens: [], talks: { play: 0, ht: 0 }, tacAt: -999,
       stats: { shots: 0, sot: 0, passes: 0, passOk: 0, fouls: 0, corners: 0, offsides: 0, yc: 0, rc: 0, saves: 0, tackles: 0, xg: 0 },
       zones: [0, 0, 0],
       captain: c.captain, takers: { pk: c.pk, fk: c.fk, corner: c.corner },
@@ -335,6 +335,7 @@ export class Match {
     if (this.state === 'finished' || this.state === 'pens') return { ok: false, msg: '지금은 바꿀 수 없어요.' };
     if (cmd.type === 'tactic') {
       const before = t.tactic.style;
+      t.tacAt = this.totalTime;
       t.tactic = { ...DEFAULT_TACTIC, ...t.tactic, ...cmd.tactic };
       this._retac();
       if (cmd.tactic.style && cmd.tactic.style !== before) this._ev('tactic', `📋 ${t.name}, 전술 유형을 '${(STYLES[t.tactic.style] || {}).name}'(으)로 바꿉니다!`, side);
@@ -363,6 +364,7 @@ export class Match {
     }
     if (cmd.type === 'sub') return this.requestSub(side, side + ':' + cmd.out, cmd.in);
     if (cmd.type === 'hidden') return this.useHidden(side, cmd.card, cmd.player);
+    if (cmd.type === 'talk') return this.teamTalk(side, cmd.kind, cmd.opt, cmd.text);
     return { ok: false };
   }
 
@@ -401,6 +403,70 @@ export class Match {
     }
     t.pendingSubs = [];
     this._retac();
+  }
+
+  // ---------- 감독 한마디 ----------
+  // kind: 'enc' | 'scold', opt: 옵션 키 또는 'custom', text: 직접 입력
+  teamTalk(side, kind, opt, text) {
+    const t = this.teams[side], o = this.teams[1 - side];
+    const ht = this.state === 'halftime' || this.state === 'et_break';
+    if (this.state !== 'play' && !ht) return { ok: false, msg: '지금은 말할 수 없어요.' };
+    const slot = ht ? 'ht' : 'play';
+    if (t.talks[slot] >= TALK_LIMIT[slot]) return { ok: false, msg: ht ? '하프타임 한마디는 이미 했어요.' : '경기 중 한마디는 두 번까지만 할 수 있어요.' };
+    const K = TEAM_TALKS[kind]; if (!K) return { ok: false };
+    const o2 = K.opts.find(x => x.k === opt);
+    const line = String(text || (o2 && o2.text) || '').slice(0, 60);
+    if (!line) return { ok: false, msg: '할 말을 골라주세요.' };
+    t.talks[slot]++;
+    const diff = t.score - o.score;
+    const ps = this.onPitch(side);
+    const avgMental = ps.reduce((s, p) => s + p.mental, 0) / Math.max(1, ps.length);
+    const avgSt = ps.reduce((s, p) => s + p.stamina / p.stMax, 0) / Math.max(1, ps.length);
+    const leader = ps.some(p => p.traits.includes('리더쉽'));
+    const recentChange = this.totalTime - t.tacAt < 600 || ht;
+    // 상황에 맞는 말일수록 긍정 반응 확률↑
+    let pos, neg;
+    if (kind === 'enc') {
+      pos = 0.35; neg = 0.08;
+      if (diff >= 0) pos += 0.12;
+      if (diff >= 2) { pos -= 0.15; neg += 0.08; }          // 크게 이기는데 칭찬만 → 방심
+      if (avgMental < 55) pos += 0.15;                        // 멘탈 흔들릴 땐 격려가 약
+      if (o2 && o2.fit === 'change') { if (recentChange) pos += 0.2; else { pos -= 0.1; neg += 0.05; } }
+      if (o2 && o2.fit === 'low' && avgMental < 60) pos += 0.1;
+      if (o2 && o2.fit === 'good' && diff < 0) { pos -= 0.12; neg += 0.06; }
+    } else {
+      pos = 0.28; neg = 0.22;
+      if (diff < 0) { pos += 0.15; neg -= 0.06; }            // 지고 있을 때 질책은 자극이 됨
+      if (diff > 0) { pos -= 0.12; neg += 0.14; }            // 이기는데 혼나면 억울
+      if (avgMental < 50) { neg += 0.15; pos -= 0.08; }       // 멘탈 약할 땐 역효과
+      if (o2 && o2.fit === 'tired' && avgSt < 0.6) pos += 0.08;
+      if (o2 && o2.fit === 'harsh') { pos += 0.06; neg += 0.1; }
+    }
+    if (leader) { pos += 0.06; neg -= 0.04; }
+    const good = [], bad = [];
+    for (const p of ps) {
+      let pp = pos, nn = neg;
+      if (p.traits.includes('멘붕')) nn += kind === 'scold' ? 0.15 : 0.03;
+      if (p.traits.includes('다혈질') && kind === 'scold') pp += 0.08;
+      if (p.traits.includes('강심장')) nn -= 0.06;
+      if (p.traits.includes('리더쉽')) pp += 0.08;
+      pp = Math.max(0.02, Math.min(0.85, pp)); nn = Math.max(0.02, Math.min(0.6, nn));
+      const r = this.rng();
+      if (r < pp) {
+        p.mental = Math.min(100, p.mental + 10 + this.rng() * 15);
+        p.boosts.push({ amt: 1, until: this.totalTime + 600, attrs: null, talk: true });
+        good.push(p.name);
+      } else if (r < pp + nn) {
+        p.mental = Math.max(0, p.mental - (8 + this.rng() * 12));
+        p.boosts.push({ amt: -1, until: this.totalTime + 600, attrs: null, talk: true });
+        bad.push(p.name);
+      }
+    }
+    const icon = kind === 'enc' ? '👏' : '😤';
+    const res = `동기부여 ${good.length}명${bad.length ? ` · 자신감 하락 ${bad.length}명` : ''}`;
+    this._ev('talk', `🗣 ${t.name} 감독${ht ? '(하프타임)' : ''}: "${line}" ${icon} ${res}`, side, { talk: { kind, line, good, bad } });
+    return { ok: true, msg: `${icon} ${res}${good.length ? ` (${good.slice(0, 3).join(', ')}${good.length > 3 ? '…' : ''})` : ''}`, good, bad,
+      left: TALK_LIMIT[slot] - t.talks[slot] };
   }
 
   useHidden(side, card, playerId) {
@@ -1870,12 +1936,12 @@ export class Match {
     const t = this.teams[side];
     const pl = k => {
       const p = this.players[k];
-      return { id: p.id, slot: p.slot, pos: p.pos, st: Math.round(p.stamina / p.stMax * 100), mt: Math.round(p.mental), y: p.yellow, r: p.red, inj: p.injured, hp: p.hampered, on: p.onPitch, rt: +p.rating.toFixed(1), fit: p.fit, g: p.st.goals, boost: p.boosts.some(e => e.until > this.totalTime) };
+      return { id: p.id, slot: p.slot, pos: p.pos, st: Math.round(p.stamina / p.stMax * 100), mt: Math.round(p.mental), y: p.yellow, r: p.red, inj: p.injured, hp: p.hampered, on: p.onPitch, rt: +p.rating.toFixed(1), fit: p.fit, g: p.st.goals, boost: p.boosts.some(e => e.until > this.totalTime && e.amt > 0), down: p.boosts.some(e => e.until > this.totalTime && e.amt < 0) };
     };
     return {
       side, formation: t.formation, tactic: t.tactic, lineup: t.lineup.map(k => k ? this.players[k].id : null),
       bench: t.bench.map(k => this.players[k].id), players: [...t.lineup.filter(Boolean), ...t.bench].map(pl),
-      subsUsed: t.subsUsed, windowsUsed: t.windowsUsed, hiddenUsed: t.hiddenUsed, hidden: t.hiddenCard, pending: t.pendingSubs.length,
+      subsUsed: t.subsUsed, windowsUsed: t.windowsUsed, hiddenUsed: t.hiddenUsed, talks: { ...t.talks }, hidden: t.hiddenCard, pending: t.pendingSubs.length,
       buffs: t.effects.filter(e => e.until > this.totalTime).map(e => ({ amt: e.amt, left: Math.round((e.until - this.totalTime) / 60) })), fit: +t.fit.toFixed(2),
       subbedOff: [...t.subbedOff].map(k => this.players[k].id),
     };

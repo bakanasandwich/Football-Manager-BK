@@ -363,3 +363,18 @@ export const TEAM_COLORS = [
   ['#00897b', '#ffffff'], ['#c0ca33', '#222222'], ['#5e35b1', '#ffffff'], ['#d81b60', '#ffffff'],
   ['#546e7a', '#ffffff'], ['#ff7043', '#ffffff'],
 ];
+
+// ===== 감독 한마디 =====
+export const TEAM_TALKS = {
+  enc: { name: '격려하기', icon: '👏', opts: [
+    { k: 'keep', text: '잘하고 있어. 계속 이대로 가자!', fit: 'good' },
+    { k: 'change', text: '우리 잘 버텼어. 이제부터 다르게 해보자!', fit: 'change' },
+    { k: 'trust', text: '실수해도 괜찮아. 서로 믿고 뛰자!', fit: 'low' },
+  ] },
+  scold: { name: '질책하기', icon: '😤', opts: [
+    { k: 'wake', text: '정신 차려! 이게 우리 실력이야?', fit: 'bad' },
+    { k: 'focus', text: '집중력이 너무 떨어졌어. 한 발 더 뛰어!', fit: 'tired' },
+    { k: 'warn', text: '이렇게 할 거면 다 바꿔버린다!', fit: 'harsh' },
+  ] },
+};
+export const TALK_LIMIT = { play: 2, ht: 1 };

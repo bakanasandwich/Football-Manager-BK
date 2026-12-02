@@ -30,7 +30,7 @@ export class LocalGame {
     const now = performance.now();
     this.introUntil = now + 6000; this.periodStart = this.introUntil;
     const pn = id => roster.find(p => p.id === id) || { name: '?', number: '' };
-    this.intro = this.match.teams.map((t, i) => ({ name: t.name, color: t.color, color2: t.color2, manager: i ? 'AI ' + AI_LEVELS[level - 1].name : (me.name || '나'), formation: formationLabel(this.setups[i]),
+    this.intro = this.match.teams.map((t, i) => ({ name: t.name, color: t.color, color2: t.color2, manager: i ? 'AI ' + AI_LEVELS[level - 1].name : (me.name || '나'), motto: i ? ['오늘도 몸풀기다!', '최선을 다하겠습니다.', '프로의 품격을 보여주지.', '네 전술은 이미 읽었다.', '전설은 지지 않는다.'][level - 1] : (me.motto || ''), formation: formationLabel(this.setups[i]),
       lineup: this.setups[i].lineup.map((id, k) => ({ pos: t.slots[k].pos, name: pn(id).name, number: pn(id).number, du: t.slots[k].du, v: t.slots[k].v })) }));
   }
   start() {

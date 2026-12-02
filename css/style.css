@@ -368,3 +368,44 @@ button.pressed { transform: scale(.96); filter: brightness(1.25); }
 .banter-cap.show { opacity: 1; transform: translate(-50%, 0); }
 .st .banter-cap { top: 40px; font-size: 12.5px; width: calc(100% - 16px); }
 .ev-banter { color: #b3e5fc; font-style: italic; }
+
+.x-tabs { grid-template-columns: repeat(5, 1fr) !important; }
+.x-tabs button { display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 15px; padding: 6px 2px; }
+.x-tabs button span { font-size: 11px; }
+.talk-kind button { font-size: 15px; padding: 10px 4px; }
+.talk-opts { display: grid; gap: 6px; margin-top: 8px; }
+.talk-opt { text-align: left; font-size: 14px; padding: 10px 12px; }
+.talk-res { margin-top: 8px; background: #3a3415; border-radius: 10px; padding: 8px 10px; font-size: 13px; }
+.ev-talk { color: #ffe082; }
+
+/* 응원 게이지 */
+.sb-team { position: relative; overflow: hidden; }
+.sb-team .cheer { position: absolute; left: 0; bottom: 0; height: 5px; background: linear-gradient(90deg, #ffd54f, #ff6f00); transition: width .4s; box-shadow: 0 0 8px #ffb300; }
+.xs-cheer { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; height: 4px; margin-top: 2px; }
+.xs-cheer i { display: block; height: 100%; background: #ffffff1c; border-radius: 3px; overflow: hidden; position: relative; }
+.xs-cheer i b { position: absolute; top: 0; bottom: 0; background: linear-gradient(90deg, #ffd54f, #ff6f00); }
+.xs-cheer i:first-child b { right: 0; } .xs-cheer i:last-child b { left: 0; }
+.cheer-pick { display: flex; gap: 6px; align-items: center; margin: 6px 0; font-size: 13px; } .cheer-pick button.on { background: var(--accent); color: #111; }
+/* 출사표 / 결승 */
+.it-motto { font-size: 13px; font-weight: 600; font-style: italic; margin-top: 4px; opacity: .95; }
+.final-banner { text-align: center; font-size: 30px; font-weight: 900; color: #ffd54f; letter-spacing: 4px; text-shadow: 0 0 18px #ffb300; margin-bottom: 8px; animation: pop .8s; }
+.st .final-banner { font-size: 20px; }
+.intro.final { height: calc(100% - 52px); }
+.intro.final .it-head { box-shadow: 0 0 22px #ffd54f88; }
+/* 트로피 & 꽃가루 */
+.trophy-ov { position: absolute; inset: 0; display: none; place-items: center; background: radial-gradient(circle, #3a2a00ee, #07160df2); z-index: 8; overflow: hidden; cursor: pointer; }
+.trophy-ov.show { display: grid; }
+.trophy-box { text-align: center; animation: pop .9s; }
+.trophy-icon { font-size: 120px; filter: drop-shadow(0 0 30px #ffd54f); animation: float 2s ease-in-out infinite; }
+@keyframes float { 50% { transform: translateY(-12px); } }
+.trophy-t { font-size: 22px; letter-spacing: 10px; color: #ffd54f; font-weight: 900; }
+.trophy-team { font-size: 54px; font-weight: 900; text-shadow: 0 2px 12px #000; }
+.trophy-m { font-size: 18px; color: #fff; }
+.st .trophy-icon { font-size: 80px; } .st .trophy-team { font-size: 32px; }
+.cf { position: absolute; top: -12px; width: 9px; height: 14px; border-radius: 2px; animation: fall linear forwards; }
+@keyframes fall { to { top: 105%; transform: rotate(720deg) translateX(40px); } }
+/* 투표 / 인터뷰 */
+.vote-box, .iv-box { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-top: 10px; }
+.vote-box button { display: block; width: 100%; text-align: left; margin-top: 6px; } .vote-box button.on { border-color: var(--accent); background: #3a3415; }
+.ev-cheer { color: #ffcc80; } .ev-interview { color: #c5e1a5; } .ev-fanmvp { color: #ffd54f; }
+.motto-row { display: flex; gap: 6px; margin-top: 6px; } .motto-row input { flex: 1; font-size: 14px; padding: 7px 9px; }

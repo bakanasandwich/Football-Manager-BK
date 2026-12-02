@@ -20,12 +20,15 @@ export class FrameBuffer {
 }
 
 // 압축 프레임 → 좌표 맵
+// 프레임 객체를 직접 수정하지 않고 WeakMap에 캐시 (프레임은 네트워크로 JSON 전송되므로 순환 참조 금지)
+const POS_CACHE = new WeakMap();
 export function toPos(f) {
-  if (f._pos) return f._pos;
+  const hit = POS_CACHE.get(f); if (hit) return hit;
   const ps = {};
   for (let i = 0; i < f.p.length; i += 4) ps[f.p[i] + ':' + f.p[i + 1]] = { side: f.p[i], id: f.p[i + 1], x: f.p[i + 2] / 10, y: f.p[i + 3] / 10 };
-  f._pos = { f, ps, ball: { x: f.b[0] / 10, y: f.b[1] / 10, z: f.b[2] / 10 }, owner: f.o };
-  return f._pos;
+  const pos = { f, ps, ball: { x: f.b[0] / 10, y: f.b[1] / 10, z: f.b[2] / 10 }, owner: f.o };
+  POS_CACHE.set(f, pos);
+  return pos;
 }
 export function lerpPos(a, b, k) {
   const ps = {};

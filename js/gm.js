@@ -29,6 +29,8 @@ if (S.config.overlays === undefined) S.config.overlays = true;
 if (S.config.banter === undefined) S.config.banter = true;
 S.pred = S.pred || {}; S.predPts = S.predPts || {};
 const REACTS = ['👏', '🔥', '😱', '😂', '💪', '😭', '⚽', '🙏'];
+let goalReels = load('fmbk-reels', []);
+let reel = null;   // 골 모음 재생 상태
 const lastReact = {};
 const persist = () => save(KEY, S);
 
@@ -62,6 +64,7 @@ function startNet() {
     onMessage, transports: local ? ['local'] : ['local', 'peer', 'mqtt'],
     onStatus: st => { netStatus = st; renderTop(); },
   });
+  net.strict = new URLSearchParams(location.search).has('strict');
   net.start();
 }
 
@@ -130,6 +133,27 @@ function onMessage(cid, msg, via, reply) {
       break;
     }
     case 'ping': break;
+    case 'motto': if (p) { p.motto = String(msg.text || '').slice(0, 40); persist(); send(cid, { t: 'ack', what: 'motto', ok: true, msg: '📝 출사표 등록!' }); } break;
+    case 'interview': {
+      const r = runners[msg.mid]; const txt = String(msg.text || '').slice(0, 60).trim();
+      if (!r || !txt || !p) return;
+      const side = r.home === cid ? 0 : r.away === cid ? 1 : -1; if (side < 0) return;
+      const e = { i: 'iv' + (r.bn++), type: 'interview', text: `🎤 ${p.team} ${p.name} 감독: "${txt}"`, side, min: '종료', t: 1e9 };
+      r.shown.push(e);
+      if (viewId === r.id) gmBanter(e);
+      const h = S.history.find(x => x.id === r.id); if (h) { (h.interviews = h.interviews || []).push({ side, text: txt }); persist(); }
+      for (const c of r.recipients()) send(c, { t: 'f', mid: r.id, f: r.outFrame, ev: [e] });
+      send(cid, { t: 'ack', what: 'interview', ok: true, msg: '🎤 인터뷰가 중계 화면에 나갔어요!' });
+      break;
+    }
+    case 'mvpvote': {
+      const r = runners[msg.mid];
+      if (!r || !r.votes || r.voteDone || r.home === cid || r.away === cid) return;
+      if (!r.cands.some(c => c.key === msg.key)) return;
+      r.votes[cid] = msg.key;
+      send(cid, { t: 'ack', what: 'mvpvote', ok: true, msg: '🗳 투표 완료!' });
+      break;
+    }
     case 'badges': if (p) { p.badges = +msg.n || 0; p.title = String(msg.title || '').slice(0, 20); persist(); } break;
     case 'challenge': {
       const to = msg.to, T = S.participants[to];
@@ -155,7 +179,9 @@ function onMessage(cid, msg, via, reply) {
       if (!r || !REACTS.includes(msg.e)) return;
       const now = Date.now(); if (now - (lastReact[cid] || 0) < 1200) return; lastReact[cid] = now;
       const side = r.home === cid ? 0 : r.away === cid ? 1 : -1;
-      const out = { t: 'react', mid: r.id, e: msg.e, side, who: p ? p.team : '' };
+      const cs = side >= 0 ? side : (msg.team === 0 || msg.team === 1 ? msg.team : -1);
+      if (cs >= 0 && !r.done) r.cheer[cs] = Math.min(100, r.cheer[cs] + (side >= 0 ? 3 : 6));
+      const out = { t: 'react', mid: r.id, e: msg.e, side: cs, who: p ? p.team : '' };
       for (const c of r.recipients()) if (c !== cid) send(c, out);
       if (viewId === r.id && renderer) renderer.float(msg.e, side);
       break;
@@ -276,7 +302,7 @@ class Runner {
     this.edge0 = this.match.teams.map(t => t.edge); this.replaySent = new Set();
     const pn = id => S.roster.find(p => p.id === id) || { name: '?', number: '' };
     this.intro = this.match.teams.map((t, i) => ({
-      name: t.name, color: t.color, color2: t.color2, manager: (i ? A : H).name + ((i ? A : H).title ? ' · ' + (i ? A : H).title : ''), formation: formationLabel(this.setups[i]),
+      name: t.name, color: t.color, color2: t.color2, manager: (i ? A : H).name + ((i ? A : H).title ? ' · ' + (i ? A : H).title : ''), formation: formationLabel(this.setups[i]), motto: (i ? A : H).motto || '',
       lineup: this.setups[i].lineup.map((id, k) => ({ pos: t.slots[k].pos, name: pn(id).name, number: pn(id).number, du: t.slots[k].du, v: t.slots[k].v })),
     }));
     this.done = false; this.htUntil = 0; this.endAt = 0;
@@ -284,6 +310,9 @@ class Runner {
     this.shown = this.match.events.slice(); this.dir.evIdx = this.shown.length;
     this.show = new Showrunner(this.match, this.dir, { overlays: S.config.overlays, banter: S.config.banter, banterLines: S.banterLines });
     this.extraEv = []; this.bn = 0;
+    this.cheer = [0, 0]; this.cheerCd = [0, 0]; this.lastCheerT = performance.now();
+    this.final = /결승/.test(def.label || '');
+    if (this.final) this.introUntil = performance.now() + Math.max(14, S.config.introSec) * 1000;
     this.outFrame = this.match.frame();
     this.info = this.match.info();
     this.label = def.label;
@@ -296,7 +325,7 @@ class Runner {
   startMsg(cid) {
     const side = this.home === cid ? 0 : this.away === cid ? 1 : -1;
     return { t: 'match', mid: this.id, side, info: this.info, label: this.label, events: this.shown.slice(-12), detail: side >= 0 ? this.match.teamDetail(side) : null, frame: this.outFrame, htUntil: this.htUntil ? Date.now() + (this.htUntil - performance.now()) : 0,
-      intro: this.introUntil > performance.now() ? { until: Date.now() + (this.introUntil - performance.now()), teams: this.intro, weather: this.match.weather } : null };
+      intro: this.introUntil > performance.now() ? { until: Date.now() + (this.introUntil - performance.now()), teams: this.intro, weather: this.match.weather, final: this.final } : null };
   }
   recipients() {
     const r = [this.home, this.away].filter(c => !S.participants[c].ai);
@@ -331,6 +360,17 @@ class Runner {
     } else if (st === 'finished') {
       this.finish();
     } else {
+      // 응원 게이지
+      const cdt = (now - this.lastCheerT) / 1000; this.lastCheerT = now;
+      for (const s of [0, 1]) {
+        if (this.cheer[s] >= 99 && now > this.cheerCd[s]) {
+          this.cheer[s] = 0; this.cheerCd[s] = now + 45000;
+          for (const p of m.onPitch(s)) p.mental = Math.min(100, p.mental + 8);
+          const f = this.outFrame;
+          this.extraEv.push({ i: 'c' + (this.bn++), type: 'cheer', text: `📣 ${m.teams[s].name} 관중석이 들썩입니다! 응원의 힘으로 선수들이 힘을 얻습니다! (멘탈 회복)`, side: s, min: (Math.floor(f.c / 60) + 1) + "'", t: this.dir.cursor, big: true });
+        }
+        this.cheer[s] = Math.max(0, this.cheer[s] - 1.2 * cdt);
+      }
       const o = this.show.tick();
       if (o.overlay) {
         const msg = { t: 'ov', mid: this.id, ov: o.overlay };
@@ -366,7 +406,7 @@ class Runner {
   sendFrame() {
     const m = this.match;
     const ev = [...this.dir.takeEvents(), ...this.extraEv.splice(0)]; this.shown.push(...ev);
-    const msg = { t: 'f', mid: this.id, f: this.outFrame, ev, ff: this.dir.ff, hl: this.dir.label };
+    const msg = { t: 'f', mid: this.id, f: this.outFrame, ev, ff: this.dir.ff, hl: this.dir.label, cg: this.cheer.map(Math.round) };
     for (const c of this.recipients()) send(c, msg);
     if (ev.length) { renderLiveList(); }
     for (const k of Object.keys(m.replays)) {
@@ -407,7 +447,23 @@ class Runner {
     const end = { t: 'end', mid: this.id, res, stats: m.stats(), ratings, mom, names: [m.teams[0].name, m.teams[1].name], events: m.events.filter(e => e.big || ['tactic', 'sub', 'hidden', 'goal'].includes(e.type)),
       edge: this.edge0, ht: this.htScore || null, weather: m.weather, tactics: tsum, startTactics: this.setups.map(s => tacticSummary(s)), label: this.label };
     const hh = S.history[S.history.length - 1]; hh.weather = m.weather; hh.ht = this.htScore || null; hh.tactics = tsum; hh.names = end.names; hh.stats = end.stats; persist();
-    for (const c of this.recipients()) send(c, end);
+    // 관중 MVP 투표 (관전자만)
+    this.cands = ratings.slice(0, 6).map(r => ({ key: r.side + ':' + r.id, name: r.name, team: m.teams[r.side].name, rt: r.rt }));
+    this.votes = {}; this.voteUntil = performance.now() + 40000; this.voteDone = false;
+    // 골 모음 저장
+    for (const [k, frames] of Object.entries(m.replays)) {
+      const e = m.events[+k]; if (!e || e.cancelled) continue;
+      const names = {}; for (const [side, t] of this.info.teams.entries()) for (const pl of t.players) names[side + ':' + pl.id] = { name: pl.name, number: pl.number };
+      goalReels.push({ label: this.label, text: e.text.replace(/^⚽ 골!!! /, ''), min: e.min, side: e.side, frames, teams: m.teams.map(t => ({ name: t.name, color: t.color, color2: t.color2 })), names, friendly: !!this.friendly });
+    }
+    if (goalReels.length > 60) goalReels = goalReels.slice(-60);
+    try { localStorage.setItem('fmbk-reels', JSON.stringify(goalReels)); } catch (e) { goalReels = goalReels.slice(-20); try { localStorage.setItem('fmbk-reels', JSON.stringify(goalReels)); } catch (e2) { } }
+    end.final = this.final;
+    for (const c of this.recipients()) {
+      const spec = c !== this.home && c !== this.away;
+      send(c, spec ? { ...end, vote: this.cands } : end);
+    }
+    if (this.final && res.winner) showTrophy(S.participants[res.winner]);
     renderAll(); broadcastState();
   }
 }
@@ -435,9 +491,9 @@ function startRound() {
   renderAll(); broadcastState();
 }
 
-function startFriendly(h, a, quiet) {
+function startFriendly(h, a, quiet, label) {
   const id = 'F' + Date.now().toString(36);
-  runners[id] = new Runner({ id, home: h, away: a, stage: 'group', label: '친선 경기' });
+  runners[id] = new Runner({ id, home: h, away: a, stage: label ? 'ko' : 'group', label: label || '친선 경기' });
   runners[id].friendly = true;
   for (const c of runners[id].recipients()) send(c, runners[id].startMsg(c));
   const otherLive = Object.values(runners).some(r => !r.done && !r.friendly);
@@ -452,6 +508,7 @@ function loop() {
   const dt = Math.min(0.25, (now - lastT) / 1000); lastT = now;
   if (!paused) for (const r of Object.values(runners)) r.tick(dt);
   // 끝난 경기 정리 (2분 후)
+  for (const r of Object.values(runners)) if (r.done && r.votes && !r.voteDone && (now > r.voteUntil)) tallyVotes(r);
   for (const [id, r] of Object.entries(runners)) if (r.done && now - r.endAt > 120000 && id !== viewId) delete runners[id];
 }
 try {
@@ -656,7 +713,7 @@ function renderTournament() {
     <div class="matches">${cur.map(m => matchRow(m)).join('')}</div></div>`;
     if (T.phase === 'done') html += `<div class="card champion"><div class="trophy">🏆</div><h2>우승: ${esc(pName(T.champion))}</h2><p>${esc((S.participants[T.champion] || {}).name || '')} 감독</p></div>`;
     const pb = Object.entries(S.predPts).filter(([c]) => S.participants[c] && !S.participants[c].ai).sort((x, y) => y[1] - x[1]).slice(0, 10);
-    html += `<div class="row gap wrap"><div class="card grow"><div class="row between"><h3>🏅 시상식</h3><div class="row gap"><button id="t-report" class="sm">📄 경기 리포트 (인쇄)</button><button id="t-awards" class="primary">🏆 시상식 진행</button></div></div><p class="small muted">지금까지 기록으로 득점왕·최고 평점·명장상·예측왕 등을 발표해요. (대회가 끝나면 학생 화면에도 표시)</p></div>
+    html += `<div class="row gap wrap"><div class="card grow"><div class="row between"><h3>🏅 시상식</h3><div class="row gap"><button id="t-reel" class="sm">🎬 골 모음 재생</button><button id="t-report" class="sm">📄 경기 리포트 (인쇄)</button><button id="t-awards" class="primary">🏆 시상식 진행</button></div></div><p class="small muted">지금까지 기록으로 득점왕·최고 평점·명장상·예측왕 등을 발표해요. (대회가 끝나면 학생 화면에도 표시)</p></div>
       <div class="card grow"><h3>🔮 승부 예측 순위</h3>${pb.length ? `<ol class="small">${pb.map(([c, n]) => `<li>${teamTag(c)} <b>${n}</b>회 적중</li>`).join('')}</ol>` : '<p class="small muted">아직 적중 기록이 없어요.</p>'}</div></div>`;
     html += `<div class="groups">${T.groups.map(g => groupTable(T, g)).join('')}</div>`;
     if (T.knockout) html += bracketHTML(T);
@@ -684,6 +741,7 @@ function renderTournament() {
   const tg = $('#t-golive'); if (tg) tg.onclick = () => setTab('live');
   const ta = $('#t-awards'); if (ta) ta.onclick = showAwards;
   const tr2 = $('#t-report'); if (tr2) tr2.onclick = printReport;
+  const trl = $('#t-reel'); if (trl) trl.onclick = startReel;
 }
 function matchRow(m) {
   const T = S.tournament; const r = T.results[m.id]; const run = runners[m.id];
@@ -779,6 +837,35 @@ function gmOverlay(ov, r) {
   if (ov.focus) setFocus(renderer, ov.focus, ov.dur);
   clearTimeout(gmOverlay._t); gmOverlay._t = setTimeout(() => el.classList.remove('show'), ov.dur);
 }
+function tallyVotes(r) {
+  r.voteDone = true;
+  const cnt = {}; for (const k of Object.values(r.votes)) cnt[k] = (cnt[k] || 0) + 1;
+  const best = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
+  if (!best) return;
+  const c = r.cands.find(x => x.key === best[0]);
+  const e = { i: 'mv' + (r.bn++), type: 'fanmvp', text: `👥 관중이 뽑은 MVP: ${c.name} (${c.team}) — ${best[1]}표 / 총 ${Object.keys(r.votes).length}표`, side: +best[0].split(':')[0], min: '종료', t: 1e9, big: true };
+  r.shown.push(e);
+  const h = S.history.find(x => x.id === r.id); if (h) { h.fanMvp = { name: c.name, team: c.team, n: best[1] }; persist(); }
+  if (viewId === r.id) gmBanter(e);
+  for (const cid of r.recipients()) send(cid, { t: 'fanmvp', mid: r.id, text: e.text });
+}
+function showTrophy(p) {
+  const el = $('#gm-trophy'); if (!el || !p) return;
+  el.innerHTML = `<div class="trophy-box"><div class="trophy-icon">🏆</div><div class="trophy-t">CHAMPION</div><div class="trophy-team" style="color:${esc(p.color)}">${esc(p.team)}</div><div class="trophy-m">${esc(p.name)} 감독</div></div>`;
+  el.classList.add('show'); confetti(el);
+  el.onclick = () => el.classList.remove('show');
+}
+function confetti(host) {
+  const colors = ['#ffd54f', '#e53935', '#43a047', '#1e88e5', '#ffffff', '#ab47bc'];
+  for (let i = 0; i < 140; i++) {
+    const d = document.createElement('i'); d.className = 'cf';
+    d.style.left = Math.random() * 100 + '%'; d.style.background = colors[i % colors.length];
+    d.style.animationDelay = (Math.random() * 2.5) + 's'; d.style.animationDuration = (2.5 + Math.random() * 2.5) + 's';
+    d.style.transform = `rotate(${Math.random() * 360}deg)`;
+    host.appendChild(d);
+  }
+  setTimeout(() => host.querySelectorAll('.cf').forEach(x => x.remove()), 9000);
+}
 function gmBanter(e) {
   const el = $('#gm-cap'); if (!el) return;
   el.textContent = e.text; el.classList.add('show');
@@ -788,7 +875,7 @@ function gmBanter(e) {
 let tts = false;
 function speak(e) {
   if (!tts || !window.speechSynthesis) return;
-  if (!e.big && !['goal', 'save', 'post', 'chance', 'banter'].includes(e.type)) return;
+  if (!e.big && !['goal', 'save', 'post', 'chance', 'banter', 'talk', 'interview'].includes(e.type)) return;
   const txt = e.text.replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\uFE0F]/gu, '').replace(/\(.*?\)/g, '').trim();
   if (speechSynthesis.pending) speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(txt); u.lang = 'ko-KR'; u.rate = e.type === 'goal' ? 1.15 : 1.05; u.pitch = e.type === 'goal' ? 1.3 : 1;
@@ -796,11 +883,12 @@ function speak(e) {
 }
 function introHTML(teams, secs) {
   const card = (t) => `<div class="intro-team" style="--c:${t.color};--c2:${contrast(t.color)}">
-    <div class="it-head">${esc(t.name)}<small>${esc(t.manager)} 감독 · ${esc(t.formation)}</small></div>
+    <div class="it-head">${esc(t.name)}<small>${esc(t.manager)} 감독 · ${esc(t.formation)}</small>${t.motto ? `<div class="it-motto">“${esc(t.motto)}”</div>` : ''}</div>
     <div class="it-pitch">${t.lineup.map(p => `<span class="it-dot" style="left:${p.pos === 'GK' ? 50 : 6 + p.v / 68 * 88}%;top:${p.pos === 'GK' ? 92 : 82 - p.du / 40 * 70}%"><b>${esc(p.number)}</b><i>${esc(p.name)}</i></span>`).join('')}</div>
     <ol class="it-list">${t.lineup.map(p => `<li><span>${p.pos}</span>${esc(p.name)}</li>`).join('')}</ol></div>`;
   const W = WEATHER[(runners[viewId] || {}).match ? runners[viewId].match.weather : 'clear'] || WEATHER.clear;
-  return `<div class="intro">${card(teams[0])}<div class="it-vs">VS<div class="it-count">${secs}</div><div class="it-w">${W.icon}<small>${W.name}</small></div></div>${card(teams[1])}</div>`;
+  const fin = runners[viewId] && runners[viewId].final;
+  return `${fin ? '<div class="final-banner">🏆 FINAL · 결승전</div>' : ''}<div class="intro ${fin ? 'final' : ''}">${card(teams[0])}<div class="it-vs">VS<div class="it-count">${secs}</div><div class="it-w">${W.icon}<small>${W.name}</small></div></div>${card(teams[1])}</div>`;
 }
 function setupRenderer(force) {
   const cv = $('#gm-pitch'); if (!cv) return;
@@ -815,6 +903,32 @@ function setupRenderer(force) {
     lastEvLen = -1;
   }
 }
+function startReel() {
+  let list = goalReels.filter(g => !g.friendly);
+  if (!list.length) list = goalReels.slice();
+  if (!list.length) return toast('아직 저장된 골 장면이 없어요');
+  reel = { list, i: -1, rp: null };
+  setTab('live'); nextReel();
+}
+function nextReel() {
+  reel.i++;
+  if (reel.i >= reel.list.length) { reel = null; $('#gm-cap').classList.remove('show'); renderer && renderer.setTeams(renderer.teams, renderer.names); renderer && (renderer._mid = null); toast('🎬 골 모음 끝!'); return; }
+  const g = reel.list[reel.i];
+  renderer.setTeams(g.teams.map(t => ({ ...t, gk: '#212121' })), g.names); renderer._mid = null; renderer.weather = 'clear';
+  reel.rp = new Replay(g.frames, 170); reel.rp.side = g.side;
+  const cap = $('#gm-cap'); cap.textContent = `⚽ ${g.label} · ${g.min} ${g.text}`; cap.classList.add('show');
+}
+function drawReel() {
+  if (!renderer) setupRenderer();
+  const g = reel.list[reel.i];
+  if (!reel.rp || reel.rp.done) return nextReel();
+  const sm = reel.rp.sample();
+  const trails = Object.fromEntries(Object.entries(sm.trails).filter(([k]) => +k.split(':')[0] === g.side));
+  renderer.draw(sm.pos, sm.dirs, { trails, label: `🎬 골 모음 ${reel.i + 1}/${reel.list.length}` });
+  $('#gm-score').innerHTML = `<div class="sb-team" style="--c:${g.teams[0].color};--c2:${contrast(g.teams[0].color)}">${esc(g.teams[0].name)}</div><div class="sb-score">🎬</div><div class="sb-team" style="--c:${g.teams[1].color};--c2:${contrast(g.teams[1].color)}">${esc(g.teams[1].name)}</div><div class="sb-clock">골 하이라이트 모음 · 화면을 클릭하면 다음 골 · <a href="#" id="reel-stop">그만 보기</a></div>`;
+  const st = $('#reel-stop'); if (st) st.onclick = ev => { ev.preventDefault(); reel.i = reel.list.length; nextReel(); };
+}
+
 function gmFrame() {
   requestAnimationFrame(gmFrame);
   if (!$('#panel-live').classList.contains('on')) return;
@@ -831,6 +945,8 @@ function gmFrame() {
     if (introEl._mid !== r.id || introEl._s !== secs) { introEl.innerHTML = introHTML(r.intro, secs); introEl._mid = r.id; introEl._s = secs; }
     introEl.classList.add('show');
   } else introEl.classList.remove('show');
+  // 골 모음 재생
+  if (reel) { drawReel(); return; }
   // 골 리플레이 (배너가 끝난 뒤 재생)
   if (!gmReplay && gmReplayQueue.length && !bannerUntil) {
     const q = gmReplayQueue.shift();
@@ -852,13 +968,13 @@ function gmFrame() {
   const ffOn = !r.done && r.dir.ff && f.st === 'play';
   $('#gm-ff').classList.toggle('show', ffOn);
   $('#gm-score').innerHTML = `
-    <div class="sb-team" style="--c:${m.teams[0].color};--c2:${contrast(m.teams[0].color)}">${esc(m.teams[0].name)}</div>
+    <div class="sb-team" style="--c:${m.teams[0].color};--c2:${contrast(m.teams[0].color)}">${esc(m.teams[0].name)}<i class="cheer" style="width:${r.cheer[0]}%"></i></div>
     <div class="sb-score">${f.s[0]} : ${f.s[1]}${f.pen ? `<small>PK ${f.pen.s[0]}:${f.pen.s[1]}</small>` : ''}</div>
-    <div class="sb-team" style="--c:${m.teams[1].color};--c2:${contrast(m.teams[1].color)}">${esc(m.teams[1].name)}</div>
+    <div class="sb-team" style="--c:${m.teams[1].color};--c2:${contrast(m.teams[1].color)}">${esc(m.teams[1].name)}<i class="cheer" style="width:${r.cheer[1]}%"></i></div>
     <div class="sb-clock">${WEATHER[m.weather] ? WEATHER[m.weather].icon + ' ' : ''}${periodLabel(f.pd, f.st)} ${f.st === 'play' ? fmtClock(f.c) : ''} ${ffOn ? '<span class="ff">⏩</span>' : ''}${r.htUntil ? ` · 후반까지 ${Math.max(0, Math.ceil((r.htUntil - performance.now()) / 1000))}초` : ''}</div>`;
   const SE = r.shown;
   if (lastEvLen !== SE.length || lastViewForEv !== viewId) {
-    if (lastViewForEv === viewId && lastEvLen >= 0) for (const e of SE.slice(lastEvLen)) { speak(e); playEvent(e); if (e.type === 'banter') gmBanter(e); }
+    if (lastViewForEv === viewId && lastEvLen >= 0) for (const e of SE.slice(lastEvLen)) { speak(e); playEvent(e); if (e.type === 'banter' || e.type === 'talk' || e.type === 'cheer') gmBanter(e); }
     lastEvLen = SE.length; lastViewForEv = viewId;
     const evs = SE.slice(-40).reverse();
     $('#gm-feed').innerHTML = evs.map(e => `<div class="ev ev-${e.type} ${e.big ? 'big' : ''} ${e.cancelled ? 'cancelled' : ''}"><span class="min">${e.min}</span>${e.side >= 0 ? `<span class="swatch" style="background:${m.teams[e.side].color}"></span>` : ''}${esc(e.text)}</div>`).join('');
@@ -896,6 +1012,7 @@ window.addEventListener('DOMContentLoaded', () => {
   $$('.gm-tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
   $('#btn-help').onclick = () => modal(HELP);
   $('#modal').onclick = e => { if (e.target.id === 'modal' || e.target.classList.contains('mclose')) closeModal(); };
+  $('#gm-pitch').addEventListener('click', () => { if (reel && reel.rp) reel.rp.t0 = -1e9; });
   $('#btn-full').onclick = () => { const el = $('#live-main'); if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen && el.requestFullscreen(); setTimeout(() => renderer && renderer.resize(), 200); };
   $('#btn-pause').onclick = () => { paused = !paused; $('#btn-pause').textContent = paused ? '▶ 재개' : '⏸ 일시정지'; };
   $('#btn-speed').onclick = () => { speedMul = speedMul === 1 ? 2 : speedMul === 2 ? 0.5 : 1; $('#btn-speed').textContent = `속도 x${speedMul}`; };
@@ -911,7 +1028,7 @@ window.addEventListener('DOMContentLoaded', () => {
   setInterval(() => { renderTop(); broadcastLive(); }, 3000);
   setInterval(() => { if ($('#panel-tournament').classList.contains('on')) renderTournament(); if ($('#panel-people').classList.contains('on')) { const a = document.activeElement; if (!a || a.tagName !== 'TEXTAREA') renderParticipants(); } }, 4000);
   // 테스트용 핸들
-  window.__gm = { S, runners, startRound, computeAwards, showAwards, printReport, aiParticipant, persist, renderAll, speed: v => { speedMul = v; }, advance: () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); } };
+  window.__gm = { S, runners, startRound, friendly: startFriendly, tally: tallyVotes, reel: startReel, computeAwards, showAwards, printReport, aiParticipant, persist, renderAll, speed: v => { speedMul = v; }, advance: () => { advanceRound(S.tournament); persist(); renderAll(); broadcastState(); } };
 });
 
 const HELP = `<h2>📖 진행 가이드</h2>

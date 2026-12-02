@@ -94,6 +94,11 @@ export function aiManage(match, side, level = 3) {
       if (cand && positionFit(cand.rp, slotPos) >= 0.8) match.requestSub(side, tired.key, cand.id);
     }
   }
+  // 하프타임 한마디
+  if (match.state === 'halftime' && level >= 2 && t.talks && t.talks.ht === 0) {
+    const diff = t.score - o.score;
+    match.teamTalk(side, diff < 0 ? 'scold' : 'enc', diff < 0 ? 'wake' : diff === 0 ? 'change' : 'keep');
+  }
   // 명장병 카드
   if (!t.hiddenUsed && level >= 2) {
     const diff = t.score - o.score;
